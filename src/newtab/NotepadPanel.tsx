@@ -5,13 +5,11 @@ export const NotepadPanel: React.FC = () => {
   const [text, setText] = useState<string>("");
   const [loaded, setLoaded] = useState<boolean>(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
-  const [confirmClear, setConfirmClear] = useState<boolean>(false);
 
   const textRef = useRef<string>("");
   const lastSavedRef = useRef<string>("");
   const saveTimerRef = useRef<number | null>(null);
   const savedBadgeTimerRef = useRef<number | null>(null);
-  const confirmTimerRef = useRef<number | null>(null);
 
   textRef.current = text;
 
@@ -91,9 +89,6 @@ export const NotepadPanel: React.FC = () => {
       if (savedBadgeTimerRef.current !== null) {
         window.clearTimeout(savedBadgeTimerRef.current);
       }
-      if (confirmTimerRef.current !== null) {
-        window.clearTimeout(confirmTimerRef.current);
-      }
       window.removeEventListener("pagehide", handlePageHide);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
@@ -105,7 +100,6 @@ export const NotepadPanel: React.FC = () => {
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const nextVal = e.target.value;
     setText(nextVal);
-    setConfirmClear(false);
     setSaveState("saving");
 
     if (saveTimerRef.current !== null) {
@@ -114,27 +108,6 @@ export const NotepadPanel: React.FC = () => {
     saveTimerRef.current = window.setTimeout(() => {
       persistNow(nextVal);
     }, 220);
-  };
-
-  const handleClearClick = () => {
-    if (!confirmClear) {
-      setConfirmClear(true);
-      if (confirmTimerRef.current !== null) {
-        window.clearTimeout(confirmTimerRef.current);
-      }
-      confirmTimerRef.current = window.setTimeout(() => {
-        setConfirmClear(false);
-      }, 3000);
-      return;
-    }
-
-    if (confirmTimerRef.current !== null) {
-      window.clearTimeout(confirmTimerRef.current);
-      confirmTimerRef.current = null;
-    }
-    setConfirmClear(false);
-    setText("");
-    persistNow("");
   };
 
   return (
@@ -151,16 +124,6 @@ export const NotepadPanel: React.FC = () => {
           )}
           {saveState === "saved" && (
             <span className="newtab-notepad-status is-saved">SAVED</span>
-          )}
-          {text.length > 0 && (
-            <button
-              type="button"
-              className={`newtab-chat-clear-btn ${confirmClear ? "is-confirm" : ""}`.trim()}
-              onClick={handleClearClick}
-              onBlur={() => setConfirmClear(false)}
-            >
-              {confirmClear ? "Confirm?" : "Clear"}
-            </button>
           )}
         </div>
       </div>

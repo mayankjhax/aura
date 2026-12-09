@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
+import { normalizeLatexDelimiters } from "../components/common/RichMarkdown";
 
 const SCIFI_GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&*+/<>[]{}░▒▓";
+const MARKDOWN_CONTROL_CHARS = /[\\`$*_~[\]()#]/;
+
+interface TypewriterToken {
+  value: string;
+  atomic: boolean;
+}
 
 function randomGlyph(): string {
   return SCIFI_GLYPHS[Math.floor(Math.random() * SCIFI_GLYPHS.length)];
@@ -11,6 +18,110 @@ function prefersReducedMotion(): boolean {
     typeof matchMedia !== "undefined" &&
     matchMedia("(prefers-reduced-motion: reduce)").matches
   );
+}
+
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Splits normalized Markdown+LaTeX text into typewriter tokens where every complete
+ * block ($$...$$) or inline ($...$) math formula is treated as a single atomic chunk,
+ * while code blocks and normal text type character-by-character.
+ */
+function tokenizeForTypewriter(rawText: string): TypewriterToken[] {
+  const text = normalizeLatexDelimiters(rawText);
+  const tokens: TypewriterToken[] = [];
+  const len = text.length;
+  let i = 0;
+
+  while (i < len) {
+    // 1. Fenced code block: type character-by-character so $ inside code isn't treated as math
+    if (text.startsWith("```", i) && !isEscaped(text, i)) {
+      const end = text.indexOf("```", i + 3);
+      const stop = end === -1 ? len : end + 3;
+      for (let k = i; k < stop; k += 1) {
+        tokens.push({ value: text[k], atomic: false });
+      }
+      i = stop;
+      continue;
+    }
+
+    // 2. Inline code span: type character-by-character
+    if (text[i] === "`" && !isEscaped(text, i)) {
+      let tickCount = 1;
+      while (i + tickCount < len && text[i + tickCount] === "`") {
+        tickCount += 1;
+      }
+      const fence = "`".repeat(tickCount);
+      const end = text.indexOf(fence, i + tickCount);
+      const stop = end === -1 ? i + tickCount : end + tickCount;
+      for (let k = i; k < stop; k += 1) {
+        tokens.push({ value: text[k], atomic: false });
+      }
+      i = stop;
+      continue;
+    }
+
+    // 3. Block math $$...$$ -> single atomic chunk
+    if (text[i] === "$" && text[i + 1] === "$" && !isEscaped(text, i)) {
+      let search = i + 2;
+      let closeIdx = -1;
+      while (search < len - 1) {
+        if (text[search] === "$" && text[search + 1] === "$" && !isEscaped(text, search)) {
+          closeIdx = search;
+          break;
+        }
+        search += 1;
+      }
+      if (closeIdx !== -1 && closeIdx > i + 2) {
+        tokens.push({ value: text.slice(i, closeIdx + 2), atomic: true });
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+
+    // 4. Inline math $...$ -> single atomic chunk
+    if (
+      text[i] === "$" &&
+      text[i + 1] !== "$" &&
+      !isEscaped(text, i) &&
+      i + 1 < len &&
+      !/\s/.test(text[i + 1])
+    ) {
+      let search = i + 1;
+      let closeIdx = -1;
+      while (search < len) {
+        if (text[search] === "\n" && text[search + 1] === "\n") {
+          break;
+        }
+        if (
+          text[search] === "$" &&
+          text[search + 1] !== "$" &&
+          !isEscaped(text, search) &&
+          !/\s/.test(text[search - 1])
+        ) {
+          closeIdx = search;
+          break;
+        }
+        search += 1;
+      }
+      if (closeIdx !== -1 && closeIdx > i + 1) {
+        tokens.push({ value: text.slice(i, closeIdx + 1), atomic: true });
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    tokens.push({ value: text[i], atomic: false });
+    i += 1;
+  }
+
+  return tokens;
 }
 
 interface SciFiTypewriterOptions {
@@ -46,13 +157,16 @@ export function useSciFiTypewriter({
       return;
     }
 
+    const normalizedFull = normalizeLatexDelimiters(text);
+
     if (instant) {
-      setDisplayText(text);
+      setDisplayText(normalizedFull);
       setIsDone(true);
       setIsTyping(false);
       return;
     }
 
+    const tokens = tokenizeForTypewriter(normalizedFull);
     const reducedMotion = prefersReducedMotion();
     const effectiveTail = reducedMotion ? 0 : scrambleTail;
 
@@ -76,10 +190,10 @@ export function useSciFiTypewriter({
       }
 
       const elapsedSec = (now - startAt) / 1000;
-      const revealed = Math.min(text.length, Math.floor(elapsedSec * charsPerSecond));
+      const revealed = Math.min(tokens.length, Math.floor(elapsedSec * charsPerSecond));
 
-      if (revealed >= text.length) {
-        setDisplayText(text);
+      if (revealed >= tokens.length) {
+        setDisplayText(normalizedFull);
         setIsDone(true);
         setIsTyping(false);
         return;
@@ -87,22 +201,37 @@ export function useSciFiTypewriter({
 
       setIsTyping(true);
 
-      if (effectiveTail > 0) {
-        const remaining = text.length - revealed;
-        const tailLen = Math.min(effectiveTail, remaining);
+      let prefix = "";
+      for (let i = 0; i < revealed; i += 1) {
+        prefix += tokens[i].value;
+      }
 
-        if (now - lastScrambleAt > 42 || cachedTail.length !== tailLen) {
-          lastScrambleAt = now;
-          let nextTail = "";
-          for (let i = 0; i < tailLen; i += 1) {
-            const ch = text[revealed + i];
-            nextTail += /\s/.test(ch) ? ch : randomGlyph();
+      if (effectiveTail > 0) {
+        let safeTailCount = 0;
+        for (let i = 0; i < effectiveTail && revealed + i < tokens.length; i += 1) {
+          const tok = tokens[revealed + i];
+          if (tok.atomic || MARKDOWN_CONTROL_CHARS.test(tok.value)) {
+            break;
           }
-          cachedTail = nextTail;
+          safeTailCount += 1;
         }
-        setDisplayText(text.slice(0, revealed) + cachedTail);
+
+        if (safeTailCount > 0) {
+          if (now - lastScrambleAt > 42 || cachedTail.length !== safeTailCount) {
+            lastScrambleAt = now;
+            let nextTail = "";
+            for (let i = 0; i < safeTailCount; i += 1) {
+              const ch = tokens[revealed + i].value;
+              nextTail += /\s/.test(ch) ? ch : randomGlyph();
+            }
+            cachedTail = nextTail;
+          }
+          setDisplayText(prefix + cachedTail);
+        } else {
+          setDisplayText(prefix);
+        }
       } else {
-        setDisplayText(text.slice(0, revealed));
+        setDisplayText(prefix);
       }
 
       rafId = requestAnimationFrame(step);

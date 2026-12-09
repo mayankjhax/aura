@@ -19,11 +19,15 @@
   "homepage": "https://github.com/mayankjhax/aura#readme",
   "dependencies": {
     "chart.js": "^4.6.1",
-    "markdown-to-jsx": "^9.10.5",
+    "katex": "^0.16.47",
     "material-symbols": "^0.48.3",
     "modern-normalize": "^3.0.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.7",

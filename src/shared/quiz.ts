@@ -122,6 +122,7 @@ export async function generateQuestionWithGemini(params: {
     `- Exactly 1 unambiguously correct answer (correctIndex: 0, 1, 2, or 3).`,
     `- Keep the question clear and punchy (1–2 sentences) and options concise.`,
     `- Include a clear, helpful 1–3 sentence explanation of why the correct answer is right.`,
+    `- When using mathematical equations or symbols, format them in LaTeX using $...$ for inline math and $$...$$ for block math.`,
     `- Do not include markdown code fences inside JSON string values unless needed for a short inline term.`
   ].join("\n");
 
@@ -260,8 +261,9 @@ export async function askGeminiChat(params: {
 
   const systemParts: string[] = [
     "You are Aura, a concise, sharp assistant inside a minimal monospace terminal on the user's New Tab page.",
-    "Answer the user's doubt or question clearly and directly in plain text (short paragraphs or compact '- ' bullet points, no markdown headings or noisy formatting).",
-    "Keep answers focused, accurate, and easy to read quickly."
+    "Answer the user's doubt or question clearly and directly using clean, compact Markdown (bold key terms, inline `code`, short fenced code blocks when helpful, and concise bullet lists).",
+    "When writing mathematical equations or formulas, format them in LaTeX using $...$ for inline math and $$...$$ for block equations.",
+    "Keep answers focused, accurate, and easy to scan quickly."
   ];
 
   if (params.quizContext) {

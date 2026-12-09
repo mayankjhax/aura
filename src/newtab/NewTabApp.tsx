@@ -13,18 +13,216 @@ import {
 } from "../shared/quiz";
 import { createUUID } from "../shared/uuid";
 import { Icon } from "../components/common/Icon";
+import { RichMarkdown } from "../components/common/RichMarkdown";
 import { useSciFiLoadingStream, useSciFiTypewriter } from "./useSciFiTypewriter";
 import { NotepadPanel } from "./NotepadPanel";
 
-type ViewState = "initializing" | "disabled" | "unconfigured" | "loading" | "ready" | "error";
+type ViewState =
+  | "initializing"
+  | "disabled"
+  | "unconfigured"
+  | "standby"
+  | "loading"
+  | "ready"
+  | "error";
 
-const OPTION_KEYS = ["01", "02", "03", "04"] as const;
+const OPTION_KEYS = ["01.", "02.", "03.", "04."] as const;
+const STANDBY_SECONDS = 5;
+
+function checkTabIsForeground(): Promise<boolean> {
+  if (typeof document !== "undefined") {
+    if (document.visibilityState !== "visible" || !document.hasFocus()) {
+      return Promise.resolve(false);
+    }
+  }
+
+  if (typeof chrome === "undefined" || !chrome.tabs?.getCurrent) {
+    return Promise.resolve(
+      typeof document === "undefined"
+        ? true
+        : document.visibilityState === "visible" && document.hasFocus()
+    );
+  }
+
+  return new Promise<boolean>((resolve) => {
+    try {
+      chrome.tabs.getCurrent((tab) => {
+        if (chrome.runtime?.lastError || !tab) {
+          resolve(
+            typeof document === "undefined"
+              ? true
+              : document.visibilityState === "visible" && document.hasFocus()
+          );
+          return;
+        }
+        if (!tab.active) {
+          resolve(false);
+          return;
+        }
+        if (tab.windowId == null || !chrome.windows?.get) {
+          resolve(typeof document === "undefined" ? true : document.hasFocus());
+          return;
+        }
+        chrome.windows.get(tab.windowId, (win) => {
+          if (chrome.runtime?.lastError || !win) {
+            resolve(false);
+            return;
+          }
+          resolve(
+            Boolean(win.focused) &&
+              (typeof document === "undefined" ? true : document.hasFocus())
+          );
+        });
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
 
 const BlockCursor: React.FC = () => (
   <span className="scifi-block-cursor" aria-hidden="true">
     █
   </span>
 );
+
+interface TopicControlProps {
+  currentTopic: string;
+  pinnedTopic: string | null;
+  topics: string[];
+  onPinTopic: (topic: string | null) => void;
+}
+
+const TopicControl: React.FC<TopicControlProps> = ({
+  currentTopic,
+  pinnedTopic,
+  topics,
+  onPinTopic
+}) => {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [open]);
+
+  if (!currentTopic && topics.length === 0) return null;
+
+  const isCurrentPinned = Boolean(pinnedTopic && pinnedTopic === currentTopic);
+  const hasOtherPinned = Boolean(pinnedTopic && pinnedTopic !== currentTopic);
+
+  const handleTogglePinCurrent = () => {
+    if (!currentTopic) return;
+    if (isCurrentPinned) {
+      onPinTopic(null);
+    } else {
+      onPinTopic(currentTopic);
+    }
+  };
+
+  return (
+    <div className="newtab-topic-control" ref={containerRef}>
+      <div className={`newtab-topic-chip ${pinnedTopic ? "is-pinned" : ""}`.trim()}>
+        <button
+          type="button"
+          className="newtab-topic-btn"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-expanded={open}
+          aria-haspopup="listbox"
+          title="Choose or pin a topic for upcoming questions"
+        >
+          <span className="newtab-topic-label">{currentTopic || pinnedTopic}</span>
+          {hasOtherPinned && (
+            <span className="newtab-topic-next">next: {pinnedTopic}</span>
+          )}
+          {topics.length > 1 && (
+            <Icon name="expand_more" className={`newtab-topic-chevron ${open ? "is-open" : ""}`} />
+          )}
+        </button>
+
+        {currentTopic && (
+          <button
+            type="button"
+            className={`newtab-topic-pin-btn ${isCurrentPinned ? "is-active" : ""}`.trim()}
+            onClick={handleTogglePinCurrent}
+            title={
+              isCurrentPinned
+                ? "Unpin current topic (return to random topics)"
+                : `Pin "${currentTopic}" for next questions`
+            }
+            aria-label={
+              isCurrentPinned
+                ? `Unpin ${currentTopic}`
+                : `Pin ${currentTopic} for next questions`
+            }
+          >
+            <Icon name="push_pin" fill={isCurrentPinned} className="newtab-topic-pin-icon" />
+          </button>
+        )}
+      </div>
+
+      {open && topics.length > 0 && (
+        <div className="newtab-topic-menu" role="listbox" aria-label="Pin topic for next questions">
+          <div className="newtab-topic-menu-heading">NEXT QUESTION TOPIC</div>
+          <button
+            type="button"
+            role="option"
+            aria-selected={pinnedTopic === null}
+            className={`newtab-topic-menu-item ${pinnedTopic === null ? "is-selected" : ""}`.trim()}
+            onClick={() => {
+              onPinTopic(null);
+              setOpen(false);
+            }}
+          >
+            <span>Random (all topics)</span>
+            {pinnedTopic === null && <Icon name="check" className="newtab-topic-menu-icon" />}
+          </button>
+
+          {topics.map((topic) => {
+            const selected = pinnedTopic === topic;
+            return (
+              <button
+                key={topic}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                className={`newtab-topic-menu-item ${selected ? "is-selected" : ""}`.trim()}
+                onClick={() => {
+                  onPinTopic(topic);
+                  setOpen(false);
+                }}
+              >
+                <span>{topic}</span>
+                {selected && (
+                  <Icon name="push_pin" fill className="newtab-topic-menu-icon" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface OptionRowProps {
   index: number;
@@ -59,7 +257,14 @@ const OptionRow: React.FC<OptionRowProps> = ({
   });
 
   const isDisabled = solved || isWrong;
-  const stateClass = isCorrect ? "is-correct" : isWrong ? "is-wrong" : "";
+  const isMuted = solved && !isCorrect && !isWrong;
+  const stateClass = [
+    isCorrect ? "is-correct" : "",
+    isWrong ? "is-wrong" : "",
+    isMuted ? "is-muted" : ""
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <button
@@ -73,7 +278,7 @@ const OptionRow: React.FC<OptionRowProps> = ({
         {OPTION_KEYS[index]}
       </span>
       <span className="newtab-option-text">
-        {displayText || "\u00A0"}
+        {displayText ? <RichMarkdown inline>{displayText}</RichMarkdown> : "\u00A0"}
         {isTyping && <BlockCursor />}
       </span>
       <span className="newtab-option-status" aria-hidden="true">
@@ -103,10 +308,10 @@ const ExplanationBox: React.FC<ExplanationBoxProps> = ({ explanation }) => {
         <Icon name="check_circle" className="newtab-explanation-icon" />
         <span>VERIFIED // EXPLANATION</span>
       </div>
-      <p className="newtab-explanation-body">
-        {displayText}
+      <div className={`newtab-explanation-body ${isTyping ? "is-typing" : ""}`.trim()}>
+        {displayText ? <RichMarkdown>{displayText}</RichMarkdown> : null}
         {isTyping && <BlockCursor />}
-      </p>
+      </div>
     </div>
   );
 };
@@ -120,15 +325,15 @@ const ChatAssistantMessage: React.FC<ChatAssistantMessageProps> = ({ text, anima
   const { displayText, isTyping } = useSciFiTypewriter({
     text,
     active: Boolean(text),
-    charsPerSecond: 95,
+    charsPerSecond: 140,
     delayMs: 0,
-    scrambleTail: 2,
+    scrambleTail: 0,
     instant: !animate
   });
 
   return (
-    <div className="newtab-chat-answer">
-      {displayText}
+    <div className={`newtab-chat-answer ${isTyping ? "is-typing" : ""}`.trim()}>
+      {displayText ? <RichMarkdown>{displayText}</RichMarkdown> : null}
       {isTyping && <BlockCursor />}
     </div>
   );
@@ -138,6 +343,10 @@ export const NewTabApp: React.FC = () => {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [viewState, setViewState] = useState<ViewState>("initializing");
   const [activeTopic, setActiveTopic] = useState<string>("");
+  const [pinnedTopic, setPinnedTopic] = useState<string | null>(null);
+  const [standbySecondsLeft, setStandbySecondsLeft] = useState<number>(STANDBY_SECONDS);
+  const [standbyPaused, setStandbyPaused] = useState<boolean>(false);
+  const [standbyManualPaused, setStandbyManualPaused] = useState<boolean>(false);
   const [question, setQuestion] = useState<GeneratedQuestion | null>(null);
   const [wrongIndices, setWrongIndices] = useState<number[]>([]);
   const [solved, setSolved] = useState<boolean>(false);
@@ -156,9 +365,15 @@ export const NewTabApp: React.FC = () => {
   const chatMessagesEndRef = useRef<HTMLDivElement | null>(null);
   const currentWindowIdRef = useRef<number | null>(null);
   const viewStateRef = useRef<ViewState>("initializing");
+  const pinnedTopicRef = useRef<string | null>(null);
+  const activeTopicRef = useRef<string>("");
+  const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
   const quizConfigSigRef = useRef<string>("");
 
   viewStateRef.current = viewState;
+  pinnedTopicRef.current = pinnedTopic;
+  activeTopicRef.current = activeTopic;
+  settingsRef.current = settings;
 
   // Cache current windowId on mount so chrome.sidePanel.open() can run synchronously in a user gesture
   useEffect(() => {
@@ -208,59 +423,111 @@ export const NewTabApp: React.FC = () => {
     window.open("options.html#settings", "_blank", "noopener,noreferrer");
   }, []);
 
-  const fetchNewQuestion = useCallback(async (quiz: NewTabQuizSettings) => {
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
+  const resolveTopicForGeneration = useCallback(
+    (topics: string[], explicitTopic?: string): string => {
+      if (explicitTopic && topics.includes(explicitTopic)) {
+        return explicitTopic;
+      }
+      if (pinnedTopicRef.current && topics.includes(pinnedTopicRef.current)) {
+        return pinnedTopicRef.current;
+      }
+      return pickRandomTopic(topics);
+    },
+    []
+  );
 
-    if (!quiz.enabled) {
+  const fetchNewQuestion = useCallback(
+    async (quiz: NewTabQuizSettings, explicitTopic?: string) => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+
+      if (!quiz.enabled) {
+        setQuestion(null);
+        setErrorMessage("");
+        setViewState("disabled");
+        return;
+      }
+
+      const topics = parseQuizTopics(quiz.topics);
+      if (!quiz.geminiApiKey.trim() || topics.length === 0) {
+        setQuestion(null);
+        setErrorMessage("");
+        setViewState("unconfigured");
+        return;
+      }
+
+      const chosenTopic = resolveTopicForGeneration(topics, explicitTopic);
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setActiveTopic(chosenTopic);
+      setStandbyManualPaused(false);
       setQuestion(null);
+      setWrongIndices([]);
+      setSolved(false);
+      setSkipAnimation(false);
       setErrorMessage("");
-      setViewState("disabled");
-      return;
-    }
+      setViewState("loading");
 
-    const topics = parseQuizTopics(quiz.topics);
-    if (!quiz.geminiApiKey.trim() || topics.length === 0) {
+      try {
+        const generated = await generateQuestionWithGemini({
+          apiKey: quiz.geminiApiKey,
+          model: quiz.model || DEFAULT_GEMINI_MODEL,
+          topic: chosenTopic,
+          signal: controller.signal
+        });
+
+        if (controller.signal.aborted) return;
+
+        setQuestion(generated);
+        setViewState("ready");
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const msg =
+          err instanceof Error ? err.message : "Failed to generate question. Please try again.";
+        setErrorMessage(msg);
+        setViewState("error");
+      }
+    },
+    [resolveTopicForGeneration]
+  );
+
+  const enterStandbyOrConfigure = useCallback(
+    (quiz: NewTabQuizSettings) => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+
+      if (!quiz.enabled) {
+        setQuestion(null);
+        setErrorMessage("");
+        setViewState("disabled");
+        return;
+      }
+
+      const topics = parseQuizTopics(quiz.topics);
+      if (!quiz.geminiApiKey.trim() || topics.length === 0) {
+        setQuestion(null);
+        setErrorMessage("");
+        setViewState("unconfigured");
+        return;
+      }
+
+      const initialTopic = resolveTopicForGeneration(topics);
+      setActiveTopic(initialTopic);
       setQuestion(null);
+      setWrongIndices([]);
+      setSolved(false);
       setErrorMessage("");
-      setViewState("unconfigured");
-      return;
-    }
-
-    const chosenTopic = pickRandomTopic(topics);
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setActiveTopic(chosenTopic);
-    setQuestion(null);
-    setWrongIndices([]);
-    setSolved(false);
-    setSkipAnimation(false);
-    setErrorMessage("");
-    setViewState("loading");
-
-    try {
-      const generated = await generateQuestionWithGemini({
-        apiKey: quiz.geminiApiKey,
-        model: quiz.model || DEFAULT_GEMINI_MODEL,
-        topic: chosenTopic,
-        signal: controller.signal
-      });
-
-      if (controller.signal.aborted) return;
-
-      setQuestion(generated);
-      setViewState("ready");
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      const msg =
-        err instanceof Error ? err.message : "Failed to generate question. Please try again.";
-      setErrorMessage(msg);
-      setViewState("error");
-    }
-  }, []);
+      setStandbySecondsLeft(STANDBY_SECONDS);
+      setStandbyManualPaused(false);
+      setViewState("standby");
+    },
+    [resolveTopicForGeneration]
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -273,7 +540,7 @@ export const NewTabApp: React.FC = () => {
 
       const quiz = loaded.newTabQuiz;
       quizConfigSigRef.current = JSON.stringify(quiz);
-      fetchNewQuestion(quiz);
+      enterStandbyOrConfigure(quiz);
     };
 
     loadInitial();
@@ -284,6 +551,12 @@ export const NewTabApp: React.FC = () => {
       setSettings(loaded);
       applyThemeMode(loaded.theme || "system");
 
+      // Clear pinned topic if it was removed from Settings
+      const updatedTopics = parseQuizTopics(loaded.newTabQuiz.topics);
+      if (pinnedTopicRef.current && !updatedTopics.includes(pinnedTopicRef.current)) {
+        setPinnedTopic(null);
+      }
+
       const nextSig = JSON.stringify(loaded.newTabQuiz);
       const quizChanged = nextSig !== quizConfigSigRef.current;
       quizConfigSigRef.current = nextSig;
@@ -291,7 +564,7 @@ export const NewTabApp: React.FC = () => {
       if (!quizChanged) return;
 
       if (!loaded.newTabQuiz.enabled) {
-        fetchNewQuestion(loaded.newTabQuiz);
+        enterStandbyOrConfigure(loaded.newTabQuiz);
       } else if (
         viewStateRef.current === "disabled" ||
         viewStateRef.current === "unconfigured" ||
@@ -317,7 +590,123 @@ export const NewTabApp: React.FC = () => {
         chrome.storage.onChanged.removeListener(handleStorageChange);
       }
     };
-  }, [fetchNewQuestion]);
+  }, [enterStandbyOrConfigure, fetchNewQuestion]);
+
+  // Standby countdown before first Gemini call on new tab open:
+  // - Stays paused whenever the URL bar has focus (!document.hasFocus()),
+  //   whenever another tab/window/app is active, or when manually paused.
+  // - Resets to 5s on pause and starts a fresh 5s countdown once page has focus.
+  useEffect(() => {
+    if (viewState !== "standby") return;
+
+    if (standbyManualPaused) {
+      setStandbySecondsLeft(STANDBY_SECONDS);
+      setStandbyPaused(true);
+      return;
+    }
+
+    let cancelled = false;
+    let isForeground = false;
+    let secondsLeft = STANDBY_SECONDS;
+    let timerId: number | null = null;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+
+    const stopAndReset = () => {
+      clearTimer();
+      isForeground = false;
+      secondsLeft = STANDBY_SECONDS;
+      setStandbySecondsLeft(STANDBY_SECONDS);
+      setStandbyPaused(true);
+    };
+
+    const startFreshCountdown = () => {
+      clearTimer();
+      isForeground = true;
+      secondsLeft = STANDBY_SECONDS;
+      setStandbySecondsLeft(STANDBY_SECONDS);
+      setStandbyPaused(false);
+
+      timerId = window.setInterval(async () => {
+        const stillForeground = await checkTabIsForeground();
+        if (cancelled) return;
+
+        if (!stillForeground) {
+          stopAndReset();
+          return;
+        }
+
+        secondsLeft -= 1;
+        if (secondsLeft <= 0) {
+          clearTimer();
+          if (viewStateRef.current === "standby") {
+            setStandbySecondsLeft(0);
+            fetchNewQuestion(settingsRef.current.newTabQuiz, activeTopicRef.current);
+          }
+          return;
+        }
+
+        setStandbySecondsLeft(secondsLeft);
+      }, 1000);
+    };
+
+    const syncForegroundState = async () => {
+      const fg = await checkTabIsForeground();
+      if (cancelled) return;
+
+      if (fg) {
+        if (!isForeground) {
+          startFreshCountdown();
+        }
+      } else {
+        stopAndReset();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== "visible") {
+        stopAndReset();
+      } else {
+        void syncForegroundState();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      stopAndReset();
+    };
+
+    const handleChromeFocusOrTabChange = () => {
+      void syncForegroundState();
+    };
+
+    void syncForegroundState();
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("focus", handleChromeFocusOrTabChange);
+
+    if (typeof chrome !== "undefined") {
+      chrome.windows?.onFocusChanged?.addListener(handleChromeFocusOrTabChange);
+      chrome.tabs?.onActivated?.addListener(handleChromeFocusOrTabChange);
+    }
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("focus", handleChromeFocusOrTabChange);
+      if (typeof chrome !== "undefined") {
+        chrome.windows?.onFocusChanged?.removeListener(handleChromeFocusOrTabChange);
+        chrome.tabs?.onActivated?.removeListener(handleChromeFocusOrTabChange);
+      }
+    };
+  }, [viewState, standbyManualPaused, fetchNewQuestion]);
 
   // Keep system theme preference synced live
   useEffect(() => {
@@ -334,6 +723,13 @@ export const NewTabApp: React.FC = () => {
       chatMessagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [chatMessages, chatLoading]);
+
+  const handlePinTopic = useCallback((topic: string | null) => {
+    setPinnedTopic(topic);
+    if (topic && viewStateRef.current === "standby") {
+      setActiveTopic(topic);
+    }
+  }, []);
 
   const handleSelectOption = useCallback(
     (index: number) => {
@@ -439,10 +835,14 @@ export const NewTabApp: React.FC = () => {
         }
       } else if (
         (viewState === "ready" && solved && (e.key === "Enter" || e.key.toLowerCase() === "n")) ||
-        (viewState === "error" && e.key === "Enter")
+        (viewState === "error" && e.key === "Enter") ||
+        (viewState === "standby" && e.key === "Enter")
       ) {
         e.preventDefault();
-        fetchNewQuestion(settings.newTabQuiz);
+        fetchNewQuestion(
+          settings.newTabQuiz,
+          viewState === "standby" ? activeTopicRef.current : undefined
+        );
       }
     };
 
@@ -463,9 +863,10 @@ export const NewTabApp: React.FC = () => {
 
   const optionsActive = viewState === "ready" && (questionTyping.isDone || skipAnimation);
 
+  const allTopics = parseQuizTopics(settings.newTabQuiz.topics);
   const hasApiKey = Boolean(settings.newTabQuiz.geminiApiKey.trim());
   const missingKey = !hasApiKey;
-  const missingTopics = parseQuizTopics(settings.newTabQuiz.topics).length === 0;
+  const missingTopics = allTopics.length === 0;
 
   if (viewState === "initializing") {
     return <div className="newtab-shell" />;
@@ -498,7 +899,10 @@ export const NewTabApp: React.FC = () => {
         </div>
 
         <div className="newtab-topbar-actions">
-          {(viewState === "ready" || viewState === "error" || viewState === "loading") && (
+          {(viewState === "ready" ||
+            viewState === "error" ||
+            viewState === "loading" ||
+            viewState === "standby") && (
             <button
               type="button"
               className="icon-button newtab-action-btn"
@@ -526,233 +930,309 @@ export const NewTabApp: React.FC = () => {
           <NotepadPanel />
 
           <div className="newtab-stack">
-          {viewState === "unconfigured" && (
-            <section className="newtab-card newtab-setup-card">
-              <div className="newtab-meta-row">
-                <span className="newtab-status-pill">
-                  <span className="scifi-pulse-dot idle" aria-hidden="true" />
-                  SETUP REQUIRED
-                </span>
-              </div>
-              <h1 className="newtab-setup-title">Configure your New Tab quiz</h1>
-              <p className="newtab-setup-copy">
-                {missingKey && missingTopics
-                  ? "Add your Google Gemini API key and at least one topic in Aura Settings to generate a fresh question on every new tab."
-                  : missingKey
-                    ? "Add your Google Gemini API key in Aura Settings to start generating questions."
-                    : "Add at least one topic in Aura Settings so Aura knows what to quiz you on."}
-              </p>
-              <div className="newtab-card-actions">
-                <button type="button" onClick={openSettings}>
-                  Open Aura Settings
-                </button>
-              </div>
-            </section>
-          )}
-
-          {viewState === "loading" && (
-            <section
-              className="newtab-card newtab-card-loading"
-              aria-busy="true"
-              aria-live="polite"
-            >
-              <div className="scifi-scanline" aria-hidden="true" />
-
-              <div className="newtab-meta-row">
-                <span className="newtab-status-pill generating">
-                  <span className="scifi-pulse-dot" aria-hidden="true" />
-                  {loadingStream.statusLine}
-                  <BlockCursor />
-                </span>
-                {activeTopic && <span className="newtab-topic-chip">{activeTopic}</span>}
-              </div>
-
-              <div className="newtab-question-area newtab-cipher-block" aria-hidden="true">
-                <div className="scifi-cipher-line">
-                  {loadingStream.primaryLine}
-                  <BlockCursor />
+            {viewState === "unconfigured" && (
+              <section className="newtab-card newtab-setup-card">
+                <div className="newtab-meta-row">
+                  <span className="newtab-status-pill">
+                    <span className="scifi-pulse-dot idle" aria-hidden="true" />
+                    SETUP REQUIRED
+                  </span>
                 </div>
-                {loadingStream.secondaryLine && (
-                  <div className="scifi-cipher-line muted">{loadingStream.secondaryLine}</div>
-                )}
-              </div>
+                <h1 className="newtab-setup-title">Configure your New Tab quiz</h1>
+                <p className="newtab-setup-copy">
+                  {missingKey && missingTopics
+                    ? "Add your Google Gemini API key and at least one topic in Aura Settings to generate a fresh question on every new tab."
+                    : missingKey
+                      ? "Add your Google Gemini API key in Aura Settings to start generating questions."
+                      : "Add at least one topic in Aura Settings so Aura knows what to quiz you on."}
+                </p>
+                <div className="newtab-card-actions">
+                  <button type="button" onClick={openSettings}>
+                    Open Aura Settings
+                  </button>
+                </div>
+              </section>
+            )}
 
-              <div className="newtab-options" aria-hidden="true">
-                {loadingStream.optionStreams.map((stream, idx) => (
-                  <div key={OPTION_KEYS[idx]} className="newtab-option newtab-option-skeleton">
-                    <span className="newtab-option-index">{OPTION_KEYS[idx]}</span>
-                    <span className="newtab-option-text scifi-cipher-text">{stream}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {viewState === "error" && (
-            <section className="newtab-card newtab-setup-card" role="alert">
-              <div className="newtab-meta-row">
-                <span className="newtab-status-pill error">
-                  <span className="scifi-pulse-dot error" aria-hidden="true" />
-                  TRANSMISSION INTERRUPTED
-                </span>
-                {activeTopic && <span className="newtab-topic-chip">{activeTopic}</span>}
-              </div>
-              <h1 className="newtab-setup-title">Couldn&apos;t generate a question</h1>
-              <p className="newtab-setup-copy">{errorMessage}</p>
-              <div className="newtab-card-actions">
-                <button type="button" onClick={() => fetchNewQuestion(settings.newTabQuiz)}>
-                  Try again
-                </button>
-                <button type="button" className="secondary-button" onClick={openSettings}>
-                  Open Settings
-                </button>
-              </div>
-            </section>
-          )}
-
-          {viewState === "ready" && question && (
-            <section className="newtab-card">
-              <div className="newtab-meta-row">
-                <span className={`newtab-status-pill ${solved ? "solved" : ""}`}>
-                  <span
-                    className={`scifi-pulse-dot ${solved ? "solved" : "ready"}`}
-                    aria-hidden="true"
+            {viewState === "standby" && (
+              <section className="newtab-card newtab-standby-card" aria-live="polite">
+                <div className="newtab-meta-row">
+                  <span className="newtab-status-pill">
+                    <span
+                      className={`scifi-pulse-dot ${standbyPaused ? "idle" : ""}`.trim()}
+                      aria-hidden="true"
+                    />
+                    {standbyManualPaused
+                      ? "PAUSED // MANUAL"
+                      : standbyPaused
+                        ? `PAUSED // ${standbySecondsLeft}S`
+                        : `STANDBY // ${standbySecondsLeft}S`}
+                  </span>
+                  <TopicControl
+                    currentTopic={activeTopic}
+                    pinnedTopic={pinnedTopic}
+                    topics={allTopics}
+                    onPinTopic={handlePinTopic}
                   />
-                  {solved
-                    ? "SIGNAL LOCKED"
-                    : questionTyping.isDone
-                      ? "AWAITING RESPONSE"
-                      : "DECODING QUERY"}
-                </span>
-                <span className="newtab-topic-chip">{question.topic}</span>
-              </div>
+                </div>
 
-              <h1 className="newtab-question">
-                {questionTyping.displayText}
-                {(questionTyping.isTyping || !questionTyping.displayText) && <BlockCursor />}
-              </h1>
-
-              <div className="newtab-options" role="group" aria-label="Answer options">
-                {question.options.map((optionText, idx) => (
-                  <OptionRow
-                    key={`${question.question}-${idx}`}
-                    index={idx}
-                    text={optionText}
-                    active={optionsActive}
-                    delayMs={idx * 140}
-                    instant={skipAnimation}
-                    isWrong={wrongIndices.includes(idx)}
-                    isCorrect={solved && idx === question.correctIndex}
-                    solved={solved}
-                    onSelect={handleSelectOption}
-                  />
-                ))}
-              </div>
-
-              {solved && (
-                <>
-                  <ExplanationBox explanation={question.explanation} />
-                  <div className="newtab-footer-row">
-                    <span className="newtab-footer-hint">
-                      {wrongIndices.length === 0
-                        ? "First try."
-                        : `Solved after ${wrongIndices.length} wrong ${wrongIndices.length === 1 ? "attempt" : "attempts"}.`}
-                    </span>
+                <div className="newtab-standby-body">
+                  <p className="newtab-standby-text">
+                    {standbyManualPaused
+                      ? "Quiz generation paused."
+                      : standbyPaused
+                        ? `Paused while page unfocused (${standbySecondsLeft}s)...`
+                        : `Generating question in ${standbySecondsLeft}s...`}
+                    {!standbyPaused && !standbyManualPaused && <BlockCursor />}
+                  </p>
+                  <div className="newtab-standby-actions">
                     <button
                       type="button"
-                      className="secondary-button newtab-next-btn"
-                      onClick={() => fetchNewQuestion(settings.newTabQuiz)}
+                      className="secondary-button newtab-standby-btn"
+                      onClick={() => setStandbyManualPaused((prev) => !prev)}
                     >
-                      <Icon name="refresh" className="newtab-btn-icon" />
-                      <span>Next question</span>
+                      {standbyManualPaused ? "Resume" : "Pause"}
                     </button>
-                  </div>
-                </>
-              )}
-            </section>
-          )}
-
-          {hasApiKey && (
-            <section className="newtab-chat-panel" aria-label="Ask a doubt or query">
-              {(chatMessages.length > 0 || chatLoading || chatError) && (
-                <div className="newtab-chat-thread" aria-live="polite">
-                  <div className="newtab-chat-thread-header">
-                    <span>TERMINAL // QUERY LOG</span>
                     <button
                       type="button"
-                      className="newtab-chat-clear-btn"
-                      onClick={handleClearChat}
+                      className="secondary-button newtab-standby-btn"
+                      onClick={() => fetchNewQuestion(settings.newTabQuiz, activeTopic)}
                     >
-                      Clear
+                      Generate now
                     </button>
                   </div>
-
-                  <div className="newtab-chat-messages">
-                    {chatMessages.map((msg) => (
-                      <div
-                        key={msg.id}
-                        className={`newtab-chat-msg ${msg.role === "user" ? "is-user" : "is-assistant"}`}
-                      >
-                        {msg.role === "user" ? (
-                          <div className="newtab-chat-user-line">
-                            <span className="newtab-chat-caret" aria-hidden="true">
-                              &gt;
-                            </span>
-                            <span>{msg.text}</span>
-                          </div>
-                        ) : (
-                          <ChatAssistantMessage
-                            text={msg.text}
-                            animate={msg.id === latestAssistantId}
-                          />
-                        )}
-                      </div>
-                    ))}
-
-                    {chatLoading && (
-                      <div className="newtab-chat-msg is-loading">
-                        <span className="newtab-chat-loading-text">
-                          DECODING RESPONSE...
-                          <BlockCursor />
-                        </span>
-                      </div>
-                    )}
-
-                    {chatError && (
-                      <div className="newtab-chat-msg is-error" role="alert">
-                        {chatError}
-                      </div>
-                    )}
-
-                    <div ref={chatMessagesEndRef} />
-                  </div>
                 </div>
-              )}
+              </section>
+            )}
 
-              <form className="newtab-chat-form" onSubmit={handleChatSubmit}>
-                <span className="newtab-chat-prompt" aria-hidden="true">
-                  &gt;_
-                </span>
-                <input
-                  type="text"
-                  className="newtab-chat-input"
-                  placeholder="Ask any doubt about this question or anything you don't know..."
-                  aria-label="Ask a doubt or query"
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                />
-                <button
-                  type="submit"
-                  className="newtab-chat-send-btn"
-                  disabled={!chatInput.trim() || chatLoading}
-                  title="Ask Gemini"
-                  aria-label="Send query"
+            {viewState === "loading" && (
+              <section
+                className="newtab-card newtab-card-loading"
+                aria-busy="true"
+                aria-live="polite"
+              >
+                <div className="scifi-scanline-layer" aria-hidden="true">
+                  <div className="scifi-scanline" />
+                </div>
+
+                <div className="newtab-meta-row">
+                  <span className="newtab-status-pill generating">
+                    <span className="scifi-pulse-dot" aria-hidden="true" />
+                    {loadingStream.statusLine}
+                    <BlockCursor />
+                  </span>
+                  <TopicControl
+                    currentTopic={activeTopic}
+                    pinnedTopic={pinnedTopic}
+                    topics={allTopics}
+                    onPinTopic={handlePinTopic}
+                  />
+                </div>
+
+                <div className="newtab-question-area newtab-cipher-block" aria-hidden="true">
+                  <div className="scifi-cipher-line">
+                    {loadingStream.primaryLine}
+                    <BlockCursor />
+                  </div>
+                  {loadingStream.secondaryLine && (
+                    <div className="scifi-cipher-line muted">{loadingStream.secondaryLine}</div>
+                  )}
+                </div>
+
+                <div className="newtab-options" aria-hidden="true">
+                  {loadingStream.optionStreams.map((stream, idx) => (
+                    <div key={OPTION_KEYS[idx]} className="newtab-option newtab-option-skeleton">
+                      <span className="newtab-option-index">{OPTION_KEYS[idx]}</span>
+                      <span className="newtab-option-text scifi-cipher-text">{stream}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {viewState === "error" && (
+              <section className="newtab-card newtab-setup-card" role="alert">
+                <div className="newtab-meta-row">
+                  <span className="newtab-status-pill error">
+                    <span className="scifi-pulse-dot error" aria-hidden="true" />
+                    TRANSMISSION INTERRUPTED
+                  </span>
+                  <TopicControl
+                    currentTopic={activeTopic}
+                    pinnedTopic={pinnedTopic}
+                    topics={allTopics}
+                    onPinTopic={handlePinTopic}
+                  />
+                </div>
+                <h1 className="newtab-setup-title">Couldn&apos;t generate a question</h1>
+                <p className="newtab-setup-copy">{errorMessage}</p>
+                <div className="newtab-card-actions">
+                  <button type="button" onClick={() => fetchNewQuestion(settings.newTabQuiz)}>
+                    Try again
+                  </button>
+                  <button type="button" className="secondary-button" onClick={openSettings}>
+                    Open Settings
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {viewState === "ready" && question && (
+              <section className="newtab-card">
+                <div className="newtab-meta-row">
+                  <span className={`newtab-status-pill ${solved ? "solved" : ""}`}>
+                    <span
+                      className={`scifi-pulse-dot ${solved ? "solved" : "ready"}`}
+                      aria-hidden="true"
+                    />
+                    {solved
+                      ? "SIGNAL LOCKED"
+                      : questionTyping.isDone
+                        ? "AWAITING RESPONSE"
+                        : "DECODING QUERY"}
+                  </span>
+                  <TopicControl
+                    currentTopic={question.topic}
+                    pinnedTopic={pinnedTopic}
+                    topics={allTopics}
+                    onPinTopic={handlePinTopic}
+                  />
+                </div>
+
+                <div
+                  className={`newtab-question ${questionTyping.isTyping || !questionTyping.displayText ? "is-typing" : ""}`.trim()}
+                  role="heading"
+                  aria-level={1}
                 >
-                  <Icon name={chatLoading ? "more_horiz" : "arrow_upward"} />
-                </button>
-              </form>
-            </section>
-          )}
+                  {questionTyping.displayText ? (
+                    <RichMarkdown>{questionTyping.displayText}</RichMarkdown>
+                  ) : null}
+                  {(questionTyping.isTyping || !questionTyping.displayText) && <BlockCursor />}
+                </div>
+
+                <div className="newtab-options" role="group" aria-label="Answer options">
+                  {question.options.map((optionText, idx) => (
+                    <OptionRow
+                      key={`${question.question}-${idx}`}
+                      index={idx}
+                      text={optionText}
+                      active={optionsActive}
+                      delayMs={idx * 140}
+                      instant={skipAnimation}
+                      isWrong={wrongIndices.includes(idx)}
+                      isCorrect={solved && idx === question.correctIndex}
+                      solved={solved}
+                      onSelect={handleSelectOption}
+                    />
+                  ))}
+                </div>
+
+                {solved && (
+                  <>
+                    <ExplanationBox explanation={question.explanation} />
+                    <div className="newtab-footer-row">
+                      <span className="newtab-footer-hint">
+                        {wrongIndices.length === 0
+                          ? "First try."
+                          : `Solved after ${wrongIndices.length} wrong ${wrongIndices.length === 1 ? "attempt" : "attempts"}.`}
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary-button newtab-next-btn"
+                        onClick={() => fetchNewQuestion(settings.newTabQuiz)}
+                      >
+                        <Icon name="refresh" className="newtab-btn-icon" />
+                        <span>
+                          {pinnedTopic ? `Next (${pinnedTopic})` : "Next question"}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
+
+            {hasApiKey && (
+              <section className="newtab-chat-panel" aria-label="Ask a doubt or query">
+                {(chatMessages.length > 0 || chatLoading || chatError) && (
+                  <div className="newtab-chat-thread" aria-live="polite">
+                    <div className="newtab-chat-thread-header">
+                      <span>TERMINAL // QUERY LOG</span>
+                      <button
+                        type="button"
+                        className="newtab-chat-clear-btn"
+                        onClick={handleClearChat}
+                      >
+                        Clear
+                      </button>
+                    </div>
+
+                    <div className="newtab-chat-messages">
+                      {chatMessages.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className={`newtab-chat-msg ${msg.role === "user" ? "is-user" : "is-assistant"}`}
+                        >
+                          {msg.role === "user" ? (
+                            <div className="newtab-chat-user-line">
+                              <span className="newtab-chat-caret" aria-hidden="true">
+                                &gt;
+                              </span>
+                              <span>{msg.text}</span>
+                            </div>
+                          ) : (
+                            <ChatAssistantMessage
+                              text={msg.text}
+                              animate={msg.id === latestAssistantId}
+                            />
+                          )}
+                        </div>
+                      ))}
+
+                      {chatLoading && (
+                        <div className="newtab-chat-msg is-loading">
+                          <span className="newtab-chat-loading-text">
+                            DECODING RESPONSE...
+                            <BlockCursor />
+                          </span>
+                        </div>
+                      )}
+
+                      {chatError && (
+                        <div className="newtab-chat-msg is-error" role="alert">
+                          {chatError}
+                        </div>
+                      )}
+
+                      <div ref={chatMessagesEndRef} />
+                    </div>
+                  </div>
+                )}
+
+                <form className="newtab-chat-form" onSubmit={handleChatSubmit}>
+                  <span className="newtab-chat-prompt" aria-hidden="true">
+                    &gt;_
+                  </span>
+                  <input
+                    type="text"
+                    className="newtab-chat-input"
+                    placeholder="Ask any doubt about this question or anything you don't know..."
+                    aria-label="Ask a doubt or query"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="newtab-chat-send-btn"
+                    disabled={!chatInput.trim() || chatLoading}
+                    title="Ask Gemini"
+                    aria-label="Send query"
+                  >
+                    <Icon name={chatLoading ? "more_horiz" : "arrow_upward"} />
+                  </button>
+                </form>
+              </section>
+            )}
           </div>
         </div>
       </main>

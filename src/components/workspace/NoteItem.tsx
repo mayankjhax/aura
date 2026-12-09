@@ -1,27 +1,14 @@
 import React, { useState, useRef, useEffect } from "react";
-import Markdown, { type MarkdownToJSX } from "markdown-to-jsx";
 import type { Note } from "../../shared/types";
 import { Icon } from "../common/Icon";
 import { ConfirmButton } from "../common/ConfirmButton";
+import { RichMarkdown } from "../common/RichMarkdown";
 
 interface NoteItemProps {
   note: Note;
   onUpdate: (updated: Note) => void;
   onDelete: (id: string) => void;
 }
-
-const markdownOptions: MarkdownToJSX.Options = {
-  disableParsingRawHTML: true,
-  overrides: {
-    a: {
-      component: ({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
-        <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
-          {children}
-        </a>
-      )
-    }
-  }
-};
 
 export const NoteItem: React.FC<NoteItemProps> = ({ note, onUpdate, onDelete }) => {
   const [editing, setEditing] = useState(false);
@@ -123,7 +110,7 @@ export const NoteItem: React.FC<NoteItemProps> = ({ note, onUpdate, onDelete }) 
       </div>
       <div className="note-content">
         {note.body ? (
-          <Markdown options={markdownOptions}>{note.body}</Markdown>
+          <RichMarkdown>{note.body}</RichMarkdown>
         ) : (
           <p className="note-placeholder">No note text.</p>
         )}
