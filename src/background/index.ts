@@ -1,9 +1,37 @@
-importScripts("shared.js");
+import {
+  STORAGE_KEYS,
+  getSettings,
+  getUsage,
+  saveUsage,
+  getPathUsage,
+  savePathUsage,
+  getFocusSession,
+  saveFocusSession,
+  getFocusUsage,
+  saveFocusUsage,
+  getReminderState,
+  saveReminderState,
+  getNotes,
+  saveNotes
+} from "../shared/storage";
+import {
+  getHost,
+  getUsageKey,
+  urlMatchesPatterns,
+  normalizePatterns,
+  isWithinAllowedSchedule,
+  parseTabLimitInput,
+  periodUsageForTimeRule
+} from "../shared/patterns";
+import { todayKey, addElapsedByDay, PERIODS } from "../shared/time";
+import { createUUID } from "../shared/uuid";
+import type { Settings, TabRule, TimeRule, ScheduleRule, ReminderRule } from "../shared/types";
 
 const TICK_ALARM = "focusGuardUsageTick";
 const MAX_SESSION_MS = 5 * 60 * 1000;
 const FOCUS_HEARTBEAT_CAP_MS = 30 * 1000;
 let idleState = "active";
+let recentCreatedTabId: number | null = null;
 
 chrome.runtime.onInstalled.addListener(async () => {
   if (chrome.sidePanel?.setPanelBehavior) {
@@ -59,7 +87,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === TICK_ALARM) {
-    recordUsageTick().then(recordFocusModeTick).then(enforceAllTabs);
+    recordUsageTick().then(() => recordFocusModeTick()).then(enforceAllTabs);
   }
 });
 
@@ -88,13 +116,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.windows.onFocusChanged.addListener(() => {
   recordUsageTick()
-    .then(recordFocusModeTick)
+    .then(() => recordFocusModeTick())
     .then(refreshActiveSession)
     .then(syncFocusModeSession)
     .then(enforceAllTabs);
 });
 
-chrome.tabs.onCreated.addListener(() => {
+chrome.tabs.onCreated.addListener((tab) => {
+  recentCreatedTabId = tab?.id ?? null;
   enforceAllTabs();
 });
 
@@ -106,7 +135,7 @@ chrome.idle.setDetectionInterval(60);
 chrome.idle.onStateChanged.addListener((state) => {
   idleState = state;
   recordUsageTick()
-    .then(recordFocusModeTick)
+    .then(() => recordFocusModeTick())
     .then(refreshActiveSession)
     .then(syncFocusModeSession);
 });
@@ -143,13 +172,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message?.type === "FOCUS_GUARD_TIMER_STATUS") {
     recordUsageTick()
-      .then(() => Promise.all([
-        getTimerStatus(message.url),
-        getReminderStatus(message.url, {
-          isVisible: message.isVisible,
-          hasMedia: message.hasMedia
-        })
-      ]))
+      .then(() =>
+        Promise.all([
+          getTimerStatus(message.url),
+          getReminderStatus(message.url, {
+            isVisible: message.isVisible,
+            hasMedia: message.hasMedia
+          })
+        ])
+      )
       .then(([status, reminder]) => sendResponse({ ok: true, status, reminder }))
       .catch((error) => sendResponse({ ok: false, error: String(error) }));
     return true;
@@ -179,51 +210,45 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return false;
 });
 
-async function getActiveHttpTab() {
+async function getActiveHttpTab(): Promise<chrome.tabs.Tab | null> {
   const windows = await chrome.windows.getAll({
     populate: true,
-    windowTypes: ["normal"],
+    windowTypes: ["normal"]
   });
   const focusedWindow = windows.find((window) => window.focused);
   if (!focusedWindow) return null;
 
-  const tab = focusedWindow.tabs.find((candidate) => candidate.active);
+  const tab = (focusedWindow.tabs || []).find((candidate) => candidate.active);
   if (!tab || !getHost(tab.url || "")) return null;
   return tab;
 }
 
-async function refreshActiveSession() {
+async function refreshActiveSession(): Promise<void> {
   const tab = idleState === "active" ? await getActiveHttpTab() : null;
   const session = tab
     ? {
         tabId: tab.id,
-        host: getHost(tab.url),
-        usageKey: getUsageKey(tab.url),
-        startedAt: Date.now(),
+        host: getHost(tab.url || ""),
+        usageKey: getUsageKey(tab.url || ""),
+        startedAt: Date.now()
       }
     : { tabId: null, host: "", startedAt: Date.now() };
 
   await chrome.storage.local.set({ [STORAGE_KEYS.ACTIVE]: session });
 }
 
-async function recordUsageTick(removedTabId) {
+async function recordUsageTick(removedTabId?: number): Promise<void> {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.ACTIVE);
-  const session = stored[STORAGE_KEYS.ACTIVE];
+  const session = stored[STORAGE_KEYS.ACTIVE] as any;
 
   const usageHost = session?.host;
   const usageKey = session?.usageKey || usageHost;
-  if (
-    !usageHost ||
-    !usageKey ||
-    (removedTabId && session.tabId !== removedTabId)
-  )
+  if (!usageHost || !usageKey || (removedTabId && session.tabId !== removedTabId)) {
     return;
+  }
 
   const now = Date.now();
-  const elapsed = Math.min(
-    Math.max(0, now - session.startedAt),
-    MAX_SESSION_MS,
-  );
+  const elapsed = Math.min(Math.max(0, now - session.startedAt), MAX_SESSION_MS);
   if (elapsed < 1000) return;
 
   const day = todayKey(new Date(now));
@@ -239,14 +264,14 @@ async function recordUsageTick(removedTabId) {
   await saveUsage(usage);
   await savePathUsage(pathUsage);
   await chrome.storage.local.set({
-    [STORAGE_KEYS.ACTIVE]: { ...session, startedAt: now },
+    [STORAGE_KEYS.ACTIVE]: { ...session, startedAt: now }
   });
 }
 
 let isEnforcing = false;
 let needsReenforce = false;
 
-async function enforceAllTabs() {
+async function enforceAllTabs(): Promise<void> {
   if (isEnforcing) {
     needsReenforce = true;
     return;
@@ -263,10 +288,12 @@ async function enforceAllTabs() {
   }
 }
 
-async function runEnforceAllTabs() {
+async function runEnforceAllTabs(): Promise<void> {
   const settings = await getSettings();
+  await enforceSingleNewTab(settings);
+
   const tabs = (await chrome.tabs.query({})).filter((tab) =>
-    getHost(tab.url || tab.pendingUrl || ""),
+    getHost(tab.url || tab.pendingUrl || "")
   );
 
   await enforceFocusMode(tabs, settings.focusMode, settings);
@@ -276,12 +303,17 @@ async function runEnforceAllTabs() {
   await enforceGlobalTabLimits(settings);
 }
 
-async function enforceFocusMode(tabs, focusMode, settings) {
-  if (!focusMode?.enabled || !normalizePatterns(focusMode.patterns).length)
+async function enforceFocusMode(
+  tabs: chrome.tabs.Tab[],
+  focusMode: Settings["focusMode"],
+  settings: Settings
+): Promise<void> {
+  if (!focusMode?.enabled || !normalizePatterns(focusMode.patterns).length) {
     return;
+  }
 
   const matchingTabs = tabs.filter((tab) =>
-    urlMatchesPatterns(tab.url || tab.pendingUrl || "", focusMode.patterns),
+    urlMatchesPatterns(tab.url || tab.pendingUrl || "", focusMode.patterns)
   );
 
   for (const tab of matchingTabs) {
@@ -289,7 +321,11 @@ async function enforceFocusMode(tabs, focusMode, settings) {
   }
 }
 
-async function enforceAllowedSchedules(tabs, rules, settings) {
+async function enforceAllowedSchedules(
+  tabs: chrome.tabs.Tab[],
+  rules: ScheduleRule[],
+  settings: Settings
+): Promise<void> {
   const now = new Date();
 
   for (const tab of tabs) {
@@ -297,7 +333,7 @@ async function enforceAllowedSchedules(tabs, rules, settings) {
     const matchingRule = (rules || []).find((rule) => {
       return (
         rule.enabled !== false &&
-        normalizePatterns(rule.patterns).length &&
+        normalizePatterns(rule.patterns).length > 0 &&
         urlMatchesPatterns(tabUrl, rule.patterns)
       );
     });
@@ -308,26 +344,25 @@ async function enforceAllowedSchedules(tabs, rules, settings) {
   }
 }
 
-async function syncFocusModeSession() {
+async function syncFocusModeSession(): Promise<void> {
   const settings = await getSettings();
   const session = await getFocusSession();
-  const canTrack =
-    settings.focusMode?.enabled && (await isBrowserActivelyUsed());
+  const canTrack = settings.focusMode?.enabled && (await isBrowserActivelyUsed());
 
   if (canTrack) {
-    if (!session?.lastHeartbeatAt) {
+    if (!session?.lastTickAt) {
       const now = Date.now();
-      await saveFocusSession({ startedAt: now, lastHeartbeatAt: now });
+      await saveFocusSession({ startedAt: now, lastTickAt: now });
     }
     return;
   }
 
-  if (session?.lastHeartbeatAt) {
+  if (session?.lastTickAt) {
     await recordFocusModeTick(true);
   }
 }
 
-async function updateFocusModeBadge() {
+async function updateFocusModeBadge(): Promise<void> {
   const settings = await getSettings();
   const enabled = Boolean(settings.focusMode?.enabled);
 
@@ -338,49 +373,51 @@ async function updateFocusModeBadge() {
   }
 }
 
-async function recordFocusModeTick(stop = false) {
+async function recordFocusModeTick(stop = false): Promise<void> {
   const session = await getFocusSession();
-  const lastHeartbeatAt = session?.lastHeartbeatAt || session?.startedAt;
-  if (!lastHeartbeatAt) return;
+  const lastTickAt = session?.lastTickAt || session?.startedAt;
+  if (!lastTickAt) return;
 
   const now = Date.now();
-  if (now <= lastHeartbeatAt) return;
+  if (now <= lastTickAt) return;
 
-  const elapsed = now - lastHeartbeatAt;
+  const elapsed = now - lastTickAt;
   if (elapsed <= FOCUS_HEARTBEAT_CAP_MS) {
-    const usage = addElapsedByDay(await getFocusUsage(), lastHeartbeatAt, now);
+    const usage = addElapsedByDay(await getFocusUsage(), lastTickAt, now);
     await saveFocusUsage(usage);
   }
 
   const settings = await getSettings();
-  const canContinue =
-    settings.focusMode?.enabled && (await isBrowserActivelyUsed());
+  const canContinue = settings.focusMode?.enabled && (await isBrowserActivelyUsed());
   if (stop || !canContinue) {
     await chrome.storage.local.remove(STORAGE_KEYS.FOCUS_SESSION);
   } else {
     await saveFocusSession({
       startedAt: session.startedAt || now,
-      lastHeartbeatAt: now,
+      lastTickAt: now
     });
   }
 }
 
-async function isBrowserActivelyUsed() {
+async function isBrowserActivelyUsed(): Promise<boolean> {
   if (idleState !== "active") return false;
 
   const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
   return windows.some((window) => window.focused);
 }
 
-async function enforceTabLimits(tabs, rules, settings) {
+async function enforceTabLimits(
+  tabs: chrome.tabs.Tab[],
+  rules: TabRule[],
+  settings: Settings
+): Promise<void> {
   for (const rule of rules || []) {
     if (rule.enabled === false || !Number(rule.limit)) continue;
 
     const matchingTabs = tabs.filter((tab) =>
-      urlMatchesPatterns(tab.url || tab.pendingUrl || "", rule.patterns),
+      urlMatchesPatterns(tab.url || tab.pendingUrl || "", rule.patterns)
     );
-    const groups =
-      rule.scope === "each" ? groupTabsByHost(matchingTabs) : [matchingTabs];
+    const groups = rule.mode === "each" ? groupTabsByHost(matchingTabs) : [matchingTabs];
 
     for (const group of groups) {
       const overflow = group.length - Number(rule.limit);
@@ -394,18 +431,17 @@ async function enforceTabLimits(tabs, rules, settings) {
         await closeRestrictedTab(tab, settings);
       }
 
-      const scopeLabel =
-        rule.scope === "each" ? "per matching website" : "for the whole group";
+      const scopeLabel = rule.mode === "each" ? "per matching website" : "for the whole group";
       notify(
         "Tab limit reached",
-        `${rule.name || "A site"} is limited to ${rule.limit} open tab(s) ${scopeLabel}.`,
+        `${rule.name || "A site"} is limited to ${rule.limit} open tab(s) ${scopeLabel}.`
       );
     }
   }
 }
 
-function groupTabsByHost(tabs) {
-  const groups = new Map();
+function groupTabsByHost(tabs: chrome.tabs.Tab[]): chrome.tabs.Tab[][] {
+  const groups = new Map<string, chrome.tabs.Tab[]>();
 
   tabs.forEach((tab) => {
     const host = getHost(tab.url || tab.pendingUrl || "");
@@ -415,12 +451,113 @@ function groupTabsByHost(tabs) {
   return [...groups.values()];
 }
 
-function isProtectedTab(tab) {
+function isProtectedTab(tab: chrome.tabs.Tab): boolean {
   const url = tab?.url || tab?.pendingUrl || "";
   return url.startsWith(chrome.runtime.getURL(""));
 }
 
-function sortTabsToClose(tabs) {
+function getExtensionNewTabUrlBase(): string {
+  try {
+    const manifest = chrome.runtime.getManifest();
+    const overridePath = manifest?.chrome_url_overrides?.newtab;
+    if (overridePath) {
+      return chrome.runtime.getURL(overridePath).toLowerCase();
+    }
+  } catch {}
+  return "";
+}
+
+function isNewTabUrl(rawUrl: string): boolean {
+  const normalized = (rawUrl || "").trim().toLowerCase();
+  if (!normalized) return false;
+
+  const base = normalized.split(/[?#]/)[0].replace(/\/+$/, "");
+  if (
+    base === "chrome://newtab" ||
+    base === "edge://newtab" ||
+    base === "brave://newtab" ||
+    base === "about:newtab"
+  ) {
+    return true;
+  }
+
+  const extNewTab = getExtensionNewTabUrlBase().replace(/\/+$/, "");
+  return Boolean(extNewTab && base === extNewTab);
+}
+
+async function enforceSingleNewTab(settings: Settings): Promise<void> {
+  if (!settings?.singleNewTabOnly) {
+    return;
+  }
+
+  const windows = await chrome.windows.getAll({
+    populate: true,
+    windowTypes: ["normal"]
+  });
+
+  const candidates: Array<{ tab: chrome.tabs.Tab; windowTabCount: number }> = [];
+  for (const win of windows) {
+    const winTabs = win.tabs || [];
+    for (const tab of winTabs) {
+      if (tab.id != null && isNewTabUrl(tab.url || tab.pendingUrl || "")) {
+        candidates.push({ tab, windowTabCount: winTabs.length });
+      }
+    }
+  }
+
+  if (candidates.length <= 1) {
+    return;
+  }
+
+  const createdId = recentCreatedTabId;
+
+  // Pick 1 new tab to keep:
+  // 1. If a newly created tab is the sole tab in a brand-new window, keep it so Cmd+N doesn't close the window.
+  // 2. Otherwise prefer pinned, then existing tabs (not the just-created duplicate), then lowest tab ID (oldest).
+  const sorted = [...candidates].sort((a, b) => {
+    const aSoleNewWin = a.windowTabCount === 1 && a.tab.id === createdId;
+    const bSoleNewWin = b.windowTabCount === 1 && b.tab.id === createdId;
+    if (aSoleNewWin !== bSoleNewWin) return aSoleNewWin ? -1 : 1;
+
+    if (Boolean(a.tab.pinned) !== Boolean(b.tab.pinned)) {
+      return a.tab.pinned ? -1 : 1;
+    }
+
+    const aIsJustCreated = a.tab.id === createdId;
+    const bIsJustCreated = b.tab.id === createdId;
+    if (aIsJustCreated !== bIsJustCreated) {
+      return aIsJustCreated ? 1 : -1;
+    }
+
+    return (a.tab.id || 0) - (b.tab.id || 0);
+  });
+
+  const keep = sorted[0].tab;
+  const toClose = sorted.slice(1).map((item) => item.tab);
+
+  let closedActiveTab: chrome.tabs.Tab | null = null;
+  for (const tab of toClose) {
+    if (tab.active) {
+      closedActiveTab = tab;
+    }
+    if (tab.id != null) {
+      await safeRemoveTab(tab.id);
+    }
+  }
+
+  if (closedActiveTab && keep.id != null) {
+    try {
+      await chrome.tabs.update(keep.id, { active: true });
+      if (keep.windowId != null && keep.windowId !== closedActiveTab.windowId) {
+        await chrome.windows.update(keep.windowId, { focused: true });
+      }
+    } catch {}
+  }
+
+  recentCreatedTabId = null;
+}
+
+function sortTabsToClose(tabs: chrome.tabs.Tab[]): chrome.tabs.Tab[] {
   return [...tabs].sort((a, b) => {
     if (Boolean(a.pinned) !== Boolean(b.pinned)) {
       return a.pinned ? 1 : -1;
@@ -429,7 +566,7 @@ function sortTabsToClose(tabs) {
   });
 }
 
-async function enforceGlobalTabLimits(settings) {
+async function enforceGlobalTabLimits(settings: Settings): Promise<void> {
   const maxPerWindow = parseTabLimitInput(settings?.maxTabsPerWindow);
   const maxTotal = parseTabLimitInput(settings?.maxTabsTotal);
 
@@ -439,54 +576,56 @@ async function enforceGlobalTabLimits(settings) {
 
   const windows = await chrome.windows.getAll({
     populate: true,
-    windowTypes: ["normal"],
+    windowTypes: ["normal"]
   });
 
-  const closedTabIds = new Set();
+  const closedTabIds = new Set<number>();
 
   if (maxPerWindow) {
     for (const win of windows) {
       const eligibleTabs = (win.tabs || []).filter(
-        (tab) => !isProtectedTab(tab) && !closedTabIds.has(tab.id),
+        (tab) => !isProtectedTab(tab) && tab.id && !closedTabIds.has(tab.id)
       );
       const overflow = eligibleTabs.length - maxPerWindow;
       if (overflow <= 0) continue;
 
       const tabsToClose = sortTabsToClose(eligibleTabs).slice(0, overflow);
       for (const tab of tabsToClose) {
-        closedTabIds.add(tab.id);
-        await safeRemoveTab(tab.id);
+        if (tab.id) {
+          closedTabIds.add(tab.id);
+          await safeRemoveTab(tab.id);
+        }
       }
 
-      notify(
-        "Window tab limit reached",
-        `Each window is limited to ${maxPerWindow} open tab(s).`,
-      );
+      notify("Window tab limit reached", `Each window is limited to ${maxPerWindow} open tab(s).`);
     }
   }
 
   if (maxTotal) {
     const allEligibleTabs = windows
       .flatMap((win) => win.tabs || [])
-      .filter((tab) => !isProtectedTab(tab) && !closedTabIds.has(tab.id));
+      .filter((tab) => !isProtectedTab(tab) && tab.id && !closedTabIds.has(tab.id));
 
     const overflow = allEligibleTabs.length - maxTotal;
     if (overflow > 0) {
       const tabsToClose = sortTabsToClose(allEligibleTabs).slice(0, overflow);
       for (const tab of tabsToClose) {
-        closedTabIds.add(tab.id);
-        await safeRemoveTab(tab.id);
+        if (tab.id) {
+          closedTabIds.add(tab.id);
+          await safeRemoveTab(tab.id);
+        }
       }
 
-      notify(
-        "Total tab limit reached",
-        `Total open tabs across all windows is limited to ${maxTotal}.`,
-      );
+      notify("Total tab limit reached", `Total open tabs across all windows is limited to ${maxTotal}.`);
     }
   }
 }
 
-async function enforceTimeLimits(tabs, rules, settings) {
+async function enforceTimeLimits(
+  tabs: chrome.tabs.Tab[],
+  rules: TimeRule[],
+  settings: Settings
+): Promise<void> {
   const usage = await getUsage();
   const pathUsage = await getPathUsage();
 
@@ -501,14 +640,14 @@ async function enforceTimeLimits(tabs, rules, settings) {
     });
 
     for (const rule of matchingRules) {
-      const targetHost = rule.scope === "each" ? getHost(targetUrl) : "";
+      const targetHost = rule.mode === "each" ? getHost(targetUrl) : "";
       const used = periodUsageForTimeRule(
         usage,
         pathUsage,
         rule.patterns,
         rule.period || PERIODS.DAILY,
         new Date(),
-        targetHost,
+        targetHost
       );
       if (used < Number(rule.minutes) * 60 * 1000) continue;
 
@@ -518,7 +657,7 @@ async function enforceTimeLimits(tabs, rules, settings) {
   }
 }
 
-async function getTimerStatus(url) {
+async function getTimerStatus(url: string) {
   if (!(await urlMatchesAnyTimeLimit(url))) return null;
 
   const settings = await getSettings();
@@ -537,30 +676,30 @@ async function getTimerStatus(url) {
 
   const statuses = matchingRules.map((rule) => {
     const limitMs = Number(rule.minutes) * 60 * 1000;
-    const targetHost = rule.scope === "each" ? host : "";
+    const targetHost = rule.mode === "each" ? host : "";
     const usedMs = periodUsageForTimeRule(
       usage,
       pathUsage,
       rule.patterns,
       rule.period || PERIODS.DAILY,
       new Date(),
-      targetHost,
+      targetHost
     );
 
     return {
       name: rule.name || host,
       period: rule.period || PERIODS.DAILY,
-      scope: rule.scope || "group",
+      scope: rule.mode || "group",
       limitMs,
       usedMs,
-      remainingMs: Math.max(0, limitMs - usedMs),
+      remainingMs: Math.max(0, limitMs - usedMs)
     };
   });
 
   return statuses.sort((a, b) => a.remainingMs - b.remainingMs)[0];
 }
 
-async function urlMatchesAnyTimeLimit(url) {
+async function urlMatchesAnyTimeLimit(url: string): Promise<boolean> {
   const settings = await getSettings();
   return (settings.timeLimits || []).some((rule) => {
     return (
@@ -571,15 +710,13 @@ async function urlMatchesAnyTimeLimit(url) {
   });
 }
 
-async function safeRemoveTab(tabId) {
+async function safeRemoveTab(tabId: number): Promise<void> {
   try {
     await chrome.tabs.remove(tabId);
-  } catch (_error) {
-    // Tab may have disappeared between query and remove.
-  }
+  } catch {}
 }
 
-async function closeRestrictedTab(tab, settings) {
+async function closeRestrictedTab(tab: chrome.tabs.Tab | number, settings?: Settings): Promise<void> {
   const tabId = typeof tab === "object" ? tab.id : tab;
   let windowId = typeof tab === "object" ? tab.windowId : null;
 
@@ -592,8 +729,7 @@ async function closeRestrictedTab(tab, settings) {
     } else {
       await chrome.tabs.get(tabId);
     }
-  } catch (_err) {
-    // Tab already closed or gone
+  } catch {
     return;
   }
 
@@ -602,31 +738,27 @@ async function closeRestrictedTab(tab, settings) {
     try {
       const windowTabs = await chrome.tabs.query({ windowId });
       isOnlyTabInWindow = windowTabs.length === 1 && windowTabs[0].id === tabId;
-    } catch (_err) {
+    } catch {
       isOnlyTabInWindow = false;
     }
   }
 
-  if (isOnlyTabInWindow) {
+  if (isOnlyTabInWindow && windowId) {
     const activeSettings = settings || (await getSettings());
     const maxTotal = parseTabLimitInput(activeSettings?.maxTabsTotal);
     const maxPerWindow = parseTabLimitInput(activeSettings?.maxTabsPerWindow);
 
     let canKeepEmptyTab = true;
 
-    // Window tab limit check
     if (maxPerWindow && maxPerWindow < 1) {
       canKeepEmptyTab = false;
     }
 
-    // Global total tab limit check:
-    // If the current eligible tab count across all windows already exceeds maxTotal,
-    // converting this tab to an empty open tab would violate the total tab limit.
     if (canKeepEmptyTab && maxTotal) {
       try {
         const windows = await chrome.windows.getAll({
           populate: true,
-          windowTypes: ["normal"],
+          windowTypes: ["normal"]
         });
         const allEligibleTabs = windows
           .flatMap((win) => win.tabs || [])
@@ -634,27 +766,25 @@ async function closeRestrictedTab(tab, settings) {
         if (allEligibleTabs.length > maxTotal) {
           canKeepEmptyTab = false;
         }
-      } catch (_err) {
+      } catch {
         canKeepEmptyTab = false;
       }
     }
 
     if (canKeepEmptyTab) {
       try {
-        const createProps = { windowId, active: true };
+        const createProps: chrome.tabs.CreateProperties = { windowId, active: true };
         if (typeof tab === "object" && typeof tab.index === "number") {
           createProps.index = tab.index;
         }
         await chrome.tabs.create(createProps);
         await safeRemoveTab(tabId);
         return;
-      } catch (_err) {
+      } catch {
         try {
           await chrome.tabs.update(tabId, { url: "about:blank" });
           return;
-        } catch (_e) {
-          // Fallback to safe remove below
-        }
+        } catch {}
       }
     }
   }
@@ -662,14 +792,17 @@ async function closeRestrictedTab(tab, settings) {
   await safeRemoveTab(tabId);
 }
 
-async function getReminderStatus(url, { isVisible = true, hasMedia = false } = {}) {
+async function getReminderStatus(
+  url: string,
+  { isVisible = true, hasMedia = false }: { isVisible?: boolean; hasMedia?: boolean } = {}
+) {
   if (!url || !getHost(url)) return null;
 
   const settings = await getSettings();
   const matchingRules = (settings.reminders || []).filter((rule) => {
     return (
       rule.enabled !== false &&
-      Number(rule.minutes) > 0 &&
+      Number(rule.intervalMinutes) > 0 &&
       normalizePatterns(rule.patterns).length > 0 &&
       urlMatchesPatterns(url, rule.patterns)
     );
@@ -679,12 +812,12 @@ async function getReminderStatus(url, { isVisible = true, hasMedia = false } = {
 
   const reminderState = await getReminderState();
   const now = Date.now();
-  let activeRule = null;
-  let activeState = null;
+  let activeRule: ReminderRule | null = null;
+  let activeState: any = null;
 
   for (const rule of matchingRules) {
     const state = reminderState[rule.id];
-    if (state?.triggered) {
+    if ((state as any)?.triggered) {
       activeRule = rule;
       activeState = state;
       break;
@@ -700,7 +833,7 @@ async function getReminderStatus(url, { isVisible = true, hasMedia = false } = {
     };
   }
 
-  const limitMs = Number(activeRule.minutes) * 60 * 1000;
+  const limitMs = Number(activeRule.intervalMinutes) * 60 * 1000;
   const timeSinceLast = now - (activeState.lastTickAt || now);
 
   if (timeSinceLast > 10 * 60 * 1000) {
@@ -733,8 +866,8 @@ async function getReminderStatus(url, { isVisible = true, hasMedia = false } = {
   return {
     ruleId: activeRule.id,
     name: activeRule.name || host,
-    minutes: Number(activeRule.minutes),
-    message: activeRule.message || "",
+    minutes: Number(activeRule.intervalMinutes),
+    message: "",
     host,
     elapsedMs: activeState.elapsedMs,
     limitMs,
@@ -742,19 +875,20 @@ async function getReminderStatus(url, { isVisible = true, hasMedia = false } = {
   };
 }
 
-async function dismissReminder(ruleId) {
+async function dismissReminder(ruleId: string): Promise<void> {
   if (!ruleId) return;
   const reminderState = await getReminderState();
   if (reminderState[ruleId]) {
-    reminderState[ruleId].elapsedMs = 0;
-    reminderState[ruleId].triggered = false;
-    reminderState[ruleId].lastTickAt = Date.now();
-    delete reminderState[ruleId].snoozedUntil;
+    const state = reminderState[ruleId] as any;
+    state.elapsedMs = 0;
+    state.triggered = false;
+    state.lastTickAt = Date.now();
+    delete state.snoozedUntil;
     await saveReminderState(reminderState);
   }
 }
 
-async function takeBreakAndCloseTabs(ruleId) {
+async function takeBreakAndCloseTabs(ruleId: string): Promise<void> {
   await dismissReminder(ruleId);
 
   const settings = await getSettings();
@@ -771,34 +905,35 @@ async function takeBreakAndCloseTabs(ruleId) {
   }
 }
 
-async function snoozeReminder(ruleId, minutes = 5) {
+async function snoozeReminder(ruleId: string, minutes = 5): Promise<void> {
   if (!ruleId) return;
   const reminderState = await getReminderState();
   if (reminderState[ruleId]) {
-    reminderState[ruleId].triggered = false;
-    reminderState[ruleId].snoozedUntil = Date.now() + (Number(minutes) || 5) * 60 * 1000;
-    reminderState[ruleId].lastTickAt = Date.now();
+    const state = reminderState[ruleId] as any;
+    state.triggered = false;
+    state.snoozedUntil = Date.now() + (Number(minutes) || 5) * 60 * 1000;
+    state.lastTickAt = Date.now();
     await saveReminderState(reminderState);
   }
 }
 
-function notify(title, message) {
+function notify(title: string, message: string): void {
   console.info(`[Aura] ${title}: ${message}`);
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "local" && changes[STORAGE_KEYS.SETTINGS]) {
-    const newSettings = changes[STORAGE_KEYS.SETTINGS].newValue;
-    const oldSettings = changes[STORAGE_KEYS.SETTINGS].oldValue;
+    const newSettings = changes[STORAGE_KEYS.SETTINGS].newValue as Settings | undefined;
+    const oldSettings = changes[STORAGE_KEYS.SETTINGS].oldValue as Settings | undefined;
     if (newSettings && newSettings.iconEmoji !== oldSettings?.iconEmoji) {
       updateExtensionIcon(newSettings.iconEmoji);
     }
   }
 });
 
-async function loadDefaultIconImageData() {
+async function loadDefaultIconImageData(): Promise<Record<number, ImageData>> {
   const sizes = [16, 32, 48, 128];
-  const imageData = {};
+  const imageData: Record<number, ImageData> = {};
   for (const size of sizes) {
     try {
       const url = chrome.runtime.getURL(`icons/${size}.png`);
@@ -807,8 +942,10 @@ async function loadDefaultIconImageData() {
       const bitmap = await createImageBitmap(blob);
       const canvas = new OffscreenCanvas(size, size);
       const ctx = canvas.getContext("2d");
-      ctx.drawImage(bitmap, 0, 0, size, size);
-      imageData[size] = ctx.getImageData(0, 0, size, size);
+      if (ctx) {
+        ctx.drawImage(bitmap, 0, 0, size, size);
+        imageData[size] = ctx.getImageData(0, 0, size, size);
+      }
     } catch (err) {
       console.warn(`Could not load default icon for size ${size}:`, err);
     }
@@ -816,20 +953,20 @@ async function loadDefaultIconImageData() {
   return imageData;
 }
 
-function createEmojiImageDataSet(emoji) {
+function createEmojiImageDataSet(emoji: string): Record<number, ImageData> {
   const SIZES = [16, 24, 32, 48, 64, 128];
   const fontFam = '"Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
 
-  // 1. Render emoji at high resolution on intermediate canvas
   const srcSize = 128;
   const srcCanvas = new OffscreenCanvas(srcSize, srcSize);
   const srcCtx = srcCanvas.getContext("2d");
+  if (!srcCtx) return {};
+
   srcCtx.font = `100px ${fontFam}`;
   srcCtx.textAlign = "center";
   srcCtx.textBaseline = "middle";
   srcCtx.fillText(emoji, srcSize / 2, srcSize / 2);
 
-  // 2. Scan actual pixel alpha bounding box to trim font margins
   const imgData = srcCtx.getImageData(0, 0, srcSize, srcSize);
   const data = imgData.data;
   let minX = srcSize;
@@ -849,29 +986,31 @@ function createEmojiImageDataSet(emoji) {
     }
   }
 
-  const result = {};
+  const result: Record<number, ImageData> = {};
 
-  // If no colored pixels were detected (font fallback issue), do direct render fallback
   if (maxX < minX || maxY < minY) {
     for (const size of SIZES) {
       const canvas = new OffscreenCanvas(size, size);
       const ctx = canvas.getContext("2d");
-      ctx.font = `${Math.round(size * 1.2)}px ${fontFam}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(emoji, size / 2, size / 2);
-      result[size] = ctx.getImageData(0, 0, size, size);
+      if (ctx) {
+        ctx.font = `${Math.round(size * 1.2)}px ${fontFam}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(emoji, size / 2, size / 2);
+        result[size] = ctx.getImageData(0, 0, size, size);
+      }
     }
     return result;
   }
 
-  // 3. Crop tightly to visible pixels and scale to fill ~98% of the icon tile
   const cropW = maxX - minX + 1;
   const cropH = maxY - minY + 1;
 
   for (const size of SIZES) {
     const canvas = new OffscreenCanvas(size, size);
     const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
@@ -889,7 +1028,7 @@ function createEmojiImageDataSet(emoji) {
   return result;
 }
 
-async function updateExtensionIcon(emoji) {
+async function updateExtensionIcon(emoji?: string): Promise<void> {
   const trimmed = typeof emoji === "string" ? emoji.trim() : "";
   if (!trimmed) {
     try {
@@ -920,14 +1059,13 @@ async function updateExtensionIcon(emoji) {
   }
 }
 
-// Initialize icon on worker startup if an emoji is already configured
 getSettings().then((settings) => {
   if (settings.iconEmoji) {
     updateExtensionIcon(settings.iconEmoji);
   }
 });
 
-function setupContextMenus() {
+function setupContextMenus(): void {
   if (!chrome.contextMenus) return;
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -947,7 +1085,7 @@ if (chrome.contextMenus?.onClicked) {
       if (!text) return;
       const currentNotes = await getNotes();
       currentNotes.unshift({
-        id: createRuleId(),
+        id: createUUID(),
         body: text,
         pinned: false,
         updatedAt: Date.now()
@@ -956,5 +1094,3 @@ if (chrome.contextMenus?.onClicked) {
     }
   });
 }
-
-

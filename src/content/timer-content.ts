@@ -4,31 +4,50 @@
   const REMINDER_OVERLAY_ID = "focus-guard-reminder-overlay";
   const REMINDER_STYLE_ID = "focus-guard-reminder-style";
 
-  let refreshId = null;
-  let activeReminderRuleId = null;
-  let pausedMediaElements = [];
+  interface TimerStatusResponse {
+    status?: {
+      usedMs: number;
+      limitMs: number;
+      remainingMs: number;
+    } | null;
+    reminder?: {
+      ruleId: string;
+      shouldTrigger: boolean;
+      name?: string;
+      host?: string;
+      minutes: number;
+      message?: string;
+    } | null;
+  }
+
+  let refreshId: ReturnType<typeof setInterval> | number | null = null;
+  let activeReminderRuleId: string | null = null;
+  let pausedMediaElements: HTMLMediaElement[] = [];
   let playBlockerAttached = false;
-  let escapeKeyHandler = null;
+  let escapeKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   initTimer();
 
-  function initTimer() {
+  function initTimer(): void {
     safeRefreshTimer();
     refreshId = setInterval(safeRefreshTimer, 1000);
     window.addEventListener("pagehide", stopTimer, { once: true });
   }
 
-  function safeRefreshTimer() {
+  function safeRefreshTimer(): void {
     refreshTimer().catch(stopTimer);
   }
 
-  function stopTimer() {
-    clearInterval(refreshId);
+  function stopTimer(): void {
+    if (refreshId) {
+      clearInterval(refreshId);
+      refreshId = null;
+    }
     removeTimer();
     hideReminderPopup();
   }
 
-  async function refreshTimer() {
+  async function refreshTimer(): Promise<void> {
     const response = await sendTimerStatusMessage();
     const status = response?.status;
     const reminder = response?.reminder;
@@ -42,13 +61,13 @@
     handleReminder(reminder);
   }
 
-  function isAnyMediaPlaying() {
+  function isAnyMediaPlaying(): boolean {
     const media = getAllMediaElements();
     return media.some((el) => !el.paused && !el.ended && el.readyState > 1);
   }
 
-  function getAllMediaElements(root = document) {
-    const list = Array.from(root.querySelectorAll("video, audio"));
+  function getAllMediaElements(root: Document | ShadowRoot = document): HTMLMediaElement[] {
+    const list = Array.from(root.querySelectorAll<HTMLMediaElement>("video, audio"));
     try {
       const all = root.querySelectorAll("*");
       for (const el of all) {
@@ -60,21 +79,21 @@
     return list;
   }
 
-  async function sendTimerStatusMessage() {
+  async function sendTimerStatusMessage(): Promise<TimerStatusResponse | null> {
     try {
-      return await chrome.runtime.sendMessage({
+      return (await chrome.runtime.sendMessage({
         type: "FOCUS_GUARD_TIMER_STATUS",
         url: location.href,
         isVisible: document.visibilityState === "visible",
-        hasMedia: isAnyMediaPlaying(),
-      });
+        hasMedia: isAnyMediaPlaying()
+      })) as TimerStatusResponse;
     } catch {
       stopTimer();
       return null;
     }
   }
 
-  function renderTimer(status) {
+  function renderTimer(status: { usedMs: number; limitMs: number; remainingMs: number }): void {
     ensureStyle();
 
     const timer = getOrCreateTimer();
@@ -85,7 +104,7 @@
     timer.dataset.expired = String(status.remainingMs <= 0);
   }
 
-  function getOrCreateTimer() {
+  function getOrCreateTimer(): HTMLElement {
     const existing = document.getElementById(TIMER_ID);
     if (existing) return existing;
 
@@ -97,11 +116,11 @@
     return timer;
   }
 
-  function removeTimer() {
+  function removeTimer(): void {
     document.getElementById(TIMER_ID)?.remove();
   }
 
-  function ensureStyle() {
+  function ensureStyle(): void {
     if (document.getElementById(TIMER_STYLE_ID)) return;
 
     const style = document.createElement("style");
@@ -130,7 +149,7 @@
     document.documentElement.append(style);
   }
 
-  function formatTimer(ms) {
+  function formatTimer(ms: number): string {
     const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
     const hours = Math.floor(totalSeconds / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -142,7 +161,7 @@
 
   // --- REMINDER LOGIC ---
 
-  function handleReminder(reminder) {
+  function handleReminder(reminder: TimerStatusResponse["reminder"]): void {
     if (!reminder || !reminder.shouldTrigger) {
       if (activeReminderRuleId && (!reminder || reminder.ruleId === activeReminderRuleId)) {
         hideReminderPopup();
@@ -157,7 +176,7 @@
     showReminderPopup(reminder);
   }
 
-  function pauseAllMedia() {
+  function pauseAllMedia(): void {
     pausedMediaElements = [];
     const media = getAllMediaElements();
     media.forEach((el) => {
@@ -181,27 +200,28 @@
     attachPlayBlocker();
   }
 
-  function attachPlayBlocker() {
+  function attachPlayBlocker(): void {
     if (playBlockerAttached) return;
     playBlockerAttached = true;
     window.addEventListener("play", onMediaPlayAttempt, true);
   }
 
-  function detachPlayBlocker() {
+  function detachPlayBlocker(): void {
     if (!playBlockerAttached) return;
     playBlockerAttached = false;
     window.removeEventListener("play", onMediaPlayAttempt, true);
   }
 
-  function onMediaPlayAttempt(event) {
+  function onMediaPlayAttempt(event: Event): void {
     try {
-      if (event.target && typeof event.target.pause === "function") {
-        event.target.pause();
+      const target = event.target as HTMLMediaElement;
+      if (target && typeof target.pause === "function") {
+        target.pause();
       }
     } catch {}
   }
 
-  function resumePausedMedia() {
+  function resumePausedMedia(): void {
     detachPlayBlocker();
     pausedMediaElements.forEach((el) => {
       try {
@@ -211,7 +231,7 @@
     pausedMediaElements = [];
   }
 
-  function showReminderPopup(reminder) {
+  function showReminderPopup(reminder: NonNullable<TimerStatusResponse["reminder"]>): void {
     activeReminderRuleId = reminder.ruleId;
     pauseAllMedia();
     ensureReminderStyle();
@@ -290,7 +310,7 @@
     if (escapeKeyHandler) {
       window.removeEventListener("keydown", escapeKeyHandler);
     }
-    escapeKeyHandler = (e) => {
+    escapeKeyHandler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         dismissReminder(reminder.ruleId);
       }
@@ -300,7 +320,7 @@
     document.documentElement.append(overlay);
   }
 
-  function hideReminderPopup() {
+  function hideReminderPopup(): void {
     document.getElementById(REMINDER_OVERLAY_ID)?.remove();
     activeReminderRuleId = null;
     detachPlayBlocker();
@@ -310,38 +330,38 @@
     }
   }
 
-  async function dismissReminder(ruleId) {
+  async function dismissReminder(ruleId: string): Promise<void> {
     hideReminderPopup();
     try {
       await chrome.runtime.sendMessage({
         type: "FOCUS_GUARD_DISMISS_REMINDER",
-        ruleId,
+        ruleId
       });
     } catch {}
   }
 
-  async function takeBreak(ruleId) {
+  async function takeBreak(ruleId: string): Promise<void> {
     hideReminderPopup();
     try {
       await chrome.runtime.sendMessage({
         type: "FOCUS_GUARD_TAKE_BREAK",
-        ruleId,
+        ruleId
       });
     } catch {}
   }
 
-  async function snoozeReminder(ruleId) {
+  async function snoozeReminder(ruleId: string): Promise<void> {
     hideReminderPopup();
     try {
       await chrome.runtime.sendMessage({
         type: "FOCUS_GUARD_SNOOZE_REMINDER",
         ruleId,
-        minutes: 5,
+        minutes: 5
       });
     } catch {}
   }
 
-  function ensureReminderStyle() {
+  function ensureReminderStyle(): void {
     if (document.getElementById(REMINDER_STYLE_ID)) return;
 
     const style = document.createElement("style");
