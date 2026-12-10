@@ -385,6 +385,7 @@ export async function askGeminiChat(params: {
 }
 
 const MAX_ARTICLE_CHARS = 28_000;
+const MAX_ARTICLE_QUIZ_QUESTIONS = 10;
 
 function trimArticleContent(raw: string): string {
   const normalized = String(raw || "")
@@ -407,13 +408,19 @@ function trimArticleContent(raw: string): string {
 }
 
 function getSuggestedQuestionBounds(wordCount: number): { min: number; max: number } {
-  if (wordCount < 350) {
+  if (wordCount < 300) {
     return { min: 2, max: 3 };
   }
-  if (wordCount < 1100) {
-    return { min: 3, max: 5 };
+  if (wordCount < 800) {
+    return { min: 4, max: 5 };
   }
-  return { min: 5, max: 7 };
+  if (wordCount < 1600) {
+    return { min: 6, max: 7 };
+  }
+  if (wordCount < 2600) {
+    return { min: 7, max: 9 };
+  }
+  return { min: 8, max: MAX_ARTICLE_QUIZ_QUESTIONS };
 }
 
 export async function generateArticleQuizWithGemini(params: {
@@ -562,7 +569,7 @@ export async function generateArticleQuizWithGemini(params: {
   const questions: ArticleQuizQuestion[] = [];
 
   for (const item of rawQuestions) {
-    if (questions.length >= 7) break;
+    if (questions.length >= MAX_ARTICLE_QUIZ_QUESTIONS) break;
     const obj = item as Partial<{
       question: unknown;
       options: unknown;
