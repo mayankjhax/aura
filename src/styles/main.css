@@ -1836,6 +1836,93 @@ table {
 }
 
 /* ==========================================================================
+   Article Quiz Quick Bar (Side Panel)
+   ========================================================================== */
+.article-quiz-bar {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--primary);
+  border-radius: 10px;
+  margin-bottom: 1rem;
+  padding: 0.7rem 0.9rem;
+}
+
+.article-quiz-bar-row {
+  align-items: center;
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+}
+
+.article-quiz-bar-info {
+  align-items: center;
+  display: flex;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.article-quiz-bar-icon {
+  color: var(--primary);
+  flex-shrink: 0;
+  font-size: 20px;
+}
+
+.article-quiz-bar-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  strong {
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  span {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.article-quiz-trigger-btn {
+  flex-shrink: 0;
+  padding: 0.5rem 0.85rem;
+  white-space: nowrap;
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.65;
+  }
+}
+
+.article-quiz-status {
+  align-items: center;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 0.5rem;
+  justify-content: space-between;
+  margin-top: 0.65rem;
+  padding-top: 0.55rem;
+
+  &.error {
+    color: var(--danger);
+  }
+}
+
+.article-quiz-settings-btn {
+  font-size: 11px;
+  padding: 0.3rem 0.6rem;
+}
+
+/* ==========================================================================
    New Tab Quiz Page
    ========================================================================== */
 .newtab-body {
@@ -2285,20 +2372,27 @@ table {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 240px;
-  min-width: 210px;
-  overflow-y: auto;
+  max-width: 300px;
+  min-width: 240px;
   padding: 0.35rem;
   position: absolute;
   right: 0;
-  scrollbar-color: color-mix(in srgb, var(--primary) 42%, var(--line)) transparent;
-  scrollbar-width: thin;
   top: calc(100% + 6px);
   z-index: 40;
 
   :root[data-theme='dark'] & {
     box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   }
+}
+
+.newtab-topic-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 190px;
+  overflow-y: auto;
+  scrollbar-color: color-mix(in srgb, var(--primary) 42%, var(--line)) transparent;
+  scrollbar-width: thin;
 
   &::-webkit-scrollbar {
     width: 6px;
@@ -2346,9 +2440,86 @@ table {
   }
 }
 
+.newtab-topic-menu-item-label {
+  align-items: center;
+  display: inline-flex;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.newtab-topic-menu-item-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.newtab-topic-custom-badge {
+  background: color-mix(in srgb, var(--primary) 15%, transparent);
+  border-radius: 4px;
+  color: var(--primary);
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0.08rem 0.3rem;
+  text-transform: uppercase;
+}
+
 .newtab-topic-menu-icon {
   flex-shrink: 0;
   font-size: 14px;
+}
+
+.newtab-topic-menu-divider {
+  border-top: 1px solid var(--line);
+  margin: 0.3rem 0.15rem;
+}
+
+.newtab-topic-custom-form {
+  align-items: center;
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.1rem 0.1rem 0.05rem;
+}
+
+.newtab-topic-custom-input {
+  background: color-mix(in srgb, var(--bg) 60%, var(--card));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  flex: 1;
+  font-family: var(--mono-font);
+  font-size: 12px;
+  margin: 0;
+  min-width: 0;
+  padding: 0.38rem 0.5rem;
+  transition: border-color 140ms ease;
+
+  &:focus {
+    border-color: var(--primary);
+    outline: none;
+  }
+
+  &::placeholder {
+    color: var(--muted);
+    opacity: 0.8;
+  }
+}
+
+.newtab-topic-custom-submit {
+  align-items: center;
+  border-radius: 6px;
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  width: 28px;
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.4;
+  }
 }
 
 .newtab-standby-body {

@@ -46,11 +46,24 @@ async function buildAll() {
     sourcemap: false
   });
 
-  // 4. Copy icons to dist
+  // 4. Copy icons and Material Symbols font to dist
   const srcIcons = path.resolve(rootDir, "icons");
   const destIcons = path.resolve(distDir, "icons");
   if (fs.existsSync(srcIcons)) {
     fs.cpSync(srcIcons, destIcons, { recursive: true });
+  }
+
+  const srcMaterialSymbolsFont = path.resolve(
+    rootDir,
+    "node_modules/material-symbols/material-symbols-outlined.woff2"
+  );
+  const destAssetsDir = path.resolve(distDir, "assets");
+  if (fs.existsSync(srcMaterialSymbolsFont)) {
+    fs.mkdirSync(destAssetsDir, { recursive: true });
+    fs.copyFileSync(
+      srcMaterialSymbolsFont,
+      path.resolve(destAssetsDir, "material-symbols-outlined.woff2")
+    );
   }
 
   // 5. Generate dist/manifest.json
@@ -93,7 +106,7 @@ async function buildAll() {
     },
     web_accessible_resources: [
       {
-        resources: ["blocked.html"],
+        resources: ["blocked.html", "assets/material-symbols-outlined.woff2"],
         matches: ["<all_urls>"]
       }
     ],
@@ -137,7 +150,7 @@ async function buildAll() {
     },
     web_accessible_resources: [
       {
-        resources: ["dist/blocked.html"],
+        resources: ["dist/blocked.html", "dist/assets/material-symbols-outlined.woff2"],
         matches: ["<all_urls>"]
       }
     ]

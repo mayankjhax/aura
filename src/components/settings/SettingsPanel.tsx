@@ -293,7 +293,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </button>
             </div>
             <p className="quiz-field-hint">
-              Stored locally in your browser only. Never exported in rule backups.
+              Used for New Tab Quiz and Article Reading Quizzes. Stored locally in your browser only and never exported in rule backups.
             </p>
           </div>
 

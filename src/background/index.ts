@@ -25,6 +25,7 @@ import {
 } from "../shared/patterns";
 import { todayKey, addElapsedByDay, PERIODS } from "../shared/time";
 import { createUUID } from "../shared/uuid";
+import { DEFAULT_GEMINI_MODEL, generateArticleQuizWithGemini } from "../shared/quiz";
 import type { Settings, TabRule, TimeRule, ScheduleRule, ReminderRule } from "../shared/types";
 
 const TICK_ALARM = "focusGuardUsageTick";
@@ -204,6 +205,30 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     snoozeReminder(message.ruleId, message.minutes)
       .then(() => sendResponse({ ok: true }))
       .catch((error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
+  if (message?.type === "AURA_GENERATE_ARTICLE_QUIZ") {
+    handleGenerateArticleQuiz(message)
+      .then((result) => sendResponse(result))
+      .catch((error) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      );
+    return true;
+  }
+
+  if (message?.type === "AURA_TRIGGER_ARTICLE_QUIZ_ACTIVE_TAB") {
+    triggerArticleQuizOnActiveTab()
+      .then((result) => sendResponse(result))
+      .catch((error) =>
+        sendResponse({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      );
     return true;
   }
 
@@ -1065,21 +1090,100 @@ getSettings().then((settings) => {
   }
 });
 
+async function handleGenerateArticleQuiz(message: {
+  title?: string;
+  url?: string;
+  content?: string;
+}) {
+  const settings = await getSettings();
+  const theme = settings.theme || "system";
+  try {
+    const quiz = await generateArticleQuizWithGemini({
+      apiKey: settings.newTabQuiz?.geminiApiKey || "",
+      model: settings.newTabQuiz?.model || DEFAULT_GEMINI_MODEL,
+      title: String(message.title || ""),
+      url: String(message.url || ""),
+      content: String(message.content || "")
+    });
+    return { ok: true, quiz, theme };
+  } catch (error) {
+    return {
+      ok: false,
+      theme,
+      error: error instanceof Error ? error.message : String(error)
+    };
+  }
+}
+
+async function triggerArticleQuizOnTab(tabId: number): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "AURA_START_ARTICLE_QUIZ" });
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      error: "Refresh this page once so Aura can connect, then try again."
+    };
+  }
+}
+
+async function triggerArticleQuizOnActiveTab(): Promise<{ ok: boolean; error?: string }> {
+  const settings = await getSettings();
+  if (!settings.newTabQuiz?.geminiApiKey?.trim()) {
+    return {
+      ok: false,
+      error: "Add your Gemini API key in Settings first."
+    };
+  }
+
+  let [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+    const [fallbackTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (fallbackTab && fallbackTab.url && /^https?:\/\//i.test(fallbackTab.url)) {
+      tab = fallbackTab;
+    }
+  }
+
+  if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
+    return {
+      ok: false,
+      error: "Open a web article tab first, then trigger the quiz."
+    };
+  }
+
+  return triggerArticleQuizOnTab(tab.id);
+}
+
 function setupContextMenus(): void {
   if (!chrome.contextMenus) return;
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: "aura-add-to-notes",
-      title: "Add to Aura Notes",
-      contexts: ["selection"]
-    });
+    chrome.contextMenus.create(
+      {
+        id: "aura-add-to-notes",
+        title: "Add to Aura Notes",
+        contexts: ["selection"]
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
+    chrome.contextMenus.create(
+      {
+        id: "aura-article-quiz",
+        title: "Quiz me on this article",
+        contexts: ["page"]
+      },
+      () => {
+        void chrome.runtime.lastError;
+      }
+    );
   });
 }
 
 setupContextMenus();
 
 if (chrome.contextMenus?.onClicked) {
-  chrome.contextMenus.onClicked.addListener(async (info) => {
+  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (info.menuItemId === "aura-add-to-notes" && info.selectionText) {
       const text = info.selectionText.trim();
       if (!text) return;
@@ -1091,6 +1195,11 @@ if (chrome.contextMenus?.onClicked) {
         updatedAt: Date.now()
       });
       await saveNotes(currentNotes);
+      return;
+    }
+
+    if (info.menuItemId === "aura-article-quiz" && tab?.id && tab.url && /^https?:\/\//i.test(tab.url)) {
+      await triggerArticleQuizOnTab(tab.id);
     }
   });
 }

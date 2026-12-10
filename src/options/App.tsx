@@ -56,6 +56,12 @@ export const App: React.FC = () => {
   const [lists, setLists] = useState<List[]>([]);
   const [tagColors, setTagColors] = useState<TagColors>({});
   const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("light");
+  const [articleQuizBusy, setArticleQuizBusy] = useState(false);
+  const [articleQuizStatus, setArticleQuizStatus] = useState<{
+    text: string;
+    isError: boolean;
+    needsApiKey?: boolean;
+  } | null>(null);
 
   // Load data and run UUID migration on start
   const loadData = useCallback(async () => {
@@ -212,6 +218,60 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (!articleQuizStatus || articleQuizStatus.isError) return;
+    const timer = window.setTimeout(() => setArticleQuizStatus(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [articleQuizStatus]);
+
+  const handleStartArticleQuiz = async () => {
+    if (articleQuizBusy) return;
+
+    if (!settings.newTabQuiz?.geminiApiKey?.trim()) {
+      setArticleQuizStatus({
+        text: "Add your Gemini API key in Settings first.",
+        isError: true,
+        needsApiKey: true
+      });
+      return;
+    }
+
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+      setArticleQuizStatus({
+        text: "Available when running inside the Aura extension.",
+        isError: true
+      });
+      return;
+    }
+
+    setArticleQuizBusy(true);
+    setArticleQuizStatus(null);
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        type: "AURA_TRIGGER_ARTICLE_QUIZ_ACTIVE_TAB"
+      })) as { ok?: boolean; error?: string } | undefined;
+
+      if (response?.ok) {
+        setArticleQuizStatus({
+          text: "Quiz started on the current page.",
+          isError: false
+        });
+      } else {
+        setArticleQuizStatus({
+          text: response?.error || "Could not start article quiz on this tab.",
+          isError: true
+        });
+      }
+    } catch {
+      setArticleQuizStatus({
+        text: "Could not reach the active tab. Try refreshing the page.",
+        isError: true
+      });
+    } finally {
+      setArticleQuizBusy(false);
+    }
+  };
+
   return (
     <div className="app-layout">
       <div className="sticky-tabs-container">
@@ -265,21 +325,61 @@ export const App: React.FC = () => {
 
       <main>
         {activeTab === "focus" && (
-          <FocusPanel
-            focusMode={settings.focusMode}
-            focusUsage={focusUsage}
-            theme={resolvedTheme}
-            todos={todos}
-            notes={notes}
-            lists={lists}
-            tagColors={tagColors}
-            onUpdateFocusMode={handleUpdateFocusMode}
-            onUpdateTodos={handleUpdateTodos}
-            onUpdateNotes={handleUpdateNotes}
-            onUpdateLists={handleUpdateLists}
-            onUpdateTagColors={handleUpdateTagColors}
-            onFlushFocus={handleFlushFocus}
-          />
+          <>
+            <section className="article-quiz-bar" aria-label="Article reading quiz">
+              <div className="article-quiz-bar-row">
+                <div className="article-quiz-bar-info">
+                  <Icon name="quiz" className="article-quiz-bar-icon" />
+                  <div className="article-quiz-bar-copy">
+                    <strong>Article quiz</strong>
+                    <span>Pre-read prompts &amp; popup quiz</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  id="startArticleQuizBtn"
+                  className="article-quiz-trigger-btn"
+                  onClick={handleStartArticleQuiz}
+                  disabled={articleQuizBusy}
+                >
+                  {articleQuizBusy ? "Starting…" : "Quiz this page"}
+                </button>
+              </div>
+              {articleQuizStatus && (
+                <div className={`article-quiz-status ${articleQuizStatus.isError ? "error" : ""}`}>
+                  <span>{articleQuizStatus.text}</span>
+                  {articleQuizStatus.needsApiKey && (
+                    <button
+                      type="button"
+                      className="secondary-button article-quiz-settings-btn"
+                      onClick={() => {
+                        setArticleQuizStatus(null);
+                        handleTabChange("settings");
+                      }}
+                    >
+                      Open Settings
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+
+            <FocusPanel
+              focusMode={settings.focusMode}
+              focusUsage={focusUsage}
+              theme={resolvedTheme}
+              todos={todos}
+              notes={notes}
+              lists={lists}
+              tagColors={tagColors}
+              onUpdateFocusMode={handleUpdateFocusMode}
+              onUpdateTodos={handleUpdateTodos}
+              onUpdateNotes={handleUpdateNotes}
+              onUpdateLists={handleUpdateLists}
+              onUpdateTagColors={handleUpdateTagColors}
+              onFlushFocus={handleFlushFocus}
+            />
+          </>
         )}
 
         {activeTab === "stats" && (

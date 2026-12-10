@@ -1,3 +1,5 @@
+import { initArticleQuiz } from "./article-quiz";
+
 (function () {
   const TIMER_ID = "focus-guard-timer";
   const TIMER_STYLE_ID = "focus-guard-timer-style";
@@ -27,6 +29,7 @@
   let escapeKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   initTimer();
+  initArticleQuiz();
 
   function initTimer(): void {
     safeRefreshTimer();

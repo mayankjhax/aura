@@ -91,19 +91,32 @@ interface TopicControlProps {
   pinnedTopic: string | null;
   topics: string[];
   onPinTopic: (topic: string | null) => void;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const TopicControl: React.FC<TopicControlProps> = ({
   currentTopic,
   pinnedTopic,
   topics,
-  onPinTopic
+  onPinTopic,
+  onOpenChange
 }) => {
   const [open, setOpen] = useState(false);
+  const [customTopicInput, setCustomTopicInput] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    onOpenChange?.(open);
+    return () => {
+      onOpenChange?.(false);
+    };
+  }, [open, onOpenChange]);
+
+  useEffect(() => {
+    if (!open) {
+      setCustomTopicInput("");
+      return;
+    }
 
     const handleOutsideClick = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -129,6 +142,7 @@ const TopicControl: React.FC<TopicControlProps> = ({
 
   const isCurrentPinned = Boolean(pinnedTopic && pinnedTopic === currentTopic);
   const hasOtherPinned = Boolean(pinnedTopic && pinnedTopic !== currentTopic);
+  const isCustomPinned = Boolean(pinnedTopic && !topics.includes(pinnedTopic));
 
   const handleTogglePinCurrent = () => {
     if (!currentTopic) return;
@@ -137,6 +151,18 @@ const TopicControl: React.FC<TopicControlProps> = ({
     } else {
       onPinTopic(currentTopic);
     }
+  };
+
+  const handleCustomSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customTopicInput.trim();
+    if (!trimmed) return;
+    const matchedConfigured = topics.find(
+      (topic) => topic.toLowerCase() === trimmed.toLowerCase()
+    );
+    onPinTopic(matchedConfigured ?? trimmed);
+    setCustomTopicInput("");
+    setOpen(false);
   };
 
   return (
@@ -148,15 +174,13 @@ const TopicControl: React.FC<TopicControlProps> = ({
           onClick={() => setOpen((prev) => !prev)}
           aria-expanded={open}
           aria-haspopup="listbox"
-          title="Choose or pin a topic for upcoming questions"
+          title="Choose, pin, or enter a custom topic for upcoming questions"
         >
           <span className="newtab-topic-label">{currentTopic || pinnedTopic}</span>
           {hasOtherPinned && (
             <span className="newtab-topic-next">next: {pinnedTopic}</span>
           )}
-          {topics.length > 1 && (
-            <Icon name="expand_more" className={`newtab-topic-chevron ${open ? "is-open" : ""}`} />
-          )}
+          <Icon name="expand_more" className={`newtab-topic-chevron ${open ? "is-open" : ""}`} />
         </button>
 
         {currentTopic && (
@@ -180,44 +204,94 @@ const TopicControl: React.FC<TopicControlProps> = ({
         )}
       </div>
 
-      {open && topics.length > 0 && (
-        <div className="newtab-topic-menu" role="listbox" aria-label="Pin topic for next questions">
+      {open && (
+        <div className="newtab-topic-menu">
           <div className="newtab-topic-menu-heading">NEXT QUESTION TOPIC</div>
-          <button
-            type="button"
-            role="option"
-            aria-selected={pinnedTopic === null}
-            className={`newtab-topic-menu-item ${pinnedTopic === null ? "is-selected" : ""}`.trim()}
-            onClick={() => {
-              onPinTopic(null);
-              setOpen(false);
-            }}
-          >
-            <span>Random (all topics)</span>
-            {pinnedTopic === null && <Icon name="check" className="newtab-topic-menu-icon" />}
-          </button>
 
-          {topics.map((topic) => {
-            const selected = pinnedTopic === topic;
-            return (
+          <div
+            className="newtab-topic-menu-list"
+            role="listbox"
+            aria-label="Pin topic for next questions"
+          >
+            {topics.length > 0 && (
               <button
-                key={topic}
                 type="button"
                 role="option"
-                aria-selected={selected}
-                className={`newtab-topic-menu-item ${selected ? "is-selected" : ""}`.trim()}
+                aria-selected={pinnedTopic === null}
+                className={`newtab-topic-menu-item ${pinnedTopic === null ? "is-selected" : ""}`.trim()}
                 onClick={() => {
-                  onPinTopic(topic);
+                  onPinTopic(null);
                   setOpen(false);
                 }}
               >
-                <span>{topic}</span>
-                {selected && (
-                  <Icon name="push_pin" fill className="newtab-topic-menu-icon" />
-                )}
+                <span className="newtab-topic-menu-item-text">Random (all topics)</span>
+                {pinnedTopic === null && <Icon name="check" className="newtab-topic-menu-icon" />}
               </button>
-            );
-          })}
+            )}
+
+            {isCustomPinned && pinnedTopic && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={true}
+                className="newtab-topic-menu-item is-selected"
+                onClick={() => {
+                  setOpen(false);
+                }}
+              >
+                <span className="newtab-topic-menu-item-label">
+                  <span className="newtab-topic-menu-item-text">{pinnedTopic}</span>
+                  <span className="newtab-topic-custom-badge">custom</span>
+                </span>
+                <Icon name="push_pin" fill className="newtab-topic-menu-icon" />
+              </button>
+            )}
+
+            {topics.map((topic) => {
+              const selected = pinnedTopic === topic;
+              return (
+                <button
+                  key={topic}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`newtab-topic-menu-item ${selected ? "is-selected" : ""}`.trim()}
+                  onClick={() => {
+                    onPinTopic(topic);
+                    setOpen(false);
+                  }}
+                >
+                  <span className="newtab-topic-menu-item-text">{topic}</span>
+                  {selected && (
+                    <Icon name="push_pin" fill className="newtab-topic-menu-icon" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="newtab-topic-menu-divider" role="separator" />
+
+          <form className="newtab-topic-custom-form" onSubmit={handleCustomSubmit}>
+            <input
+              type="text"
+              className="newtab-topic-custom-input"
+              placeholder="Custom topic..."
+              aria-label="Custom topic for this tab"
+              value={customTopicInput}
+              onChange={(e) => setCustomTopicInput(e.target.value)}
+              maxLength={120}
+            />
+            <button
+              type="submit"
+              className="newtab-topic-custom-submit"
+              disabled={!customTopicInput.trim()}
+              title="Use custom topic for this tab"
+              aria-label="Use custom topic"
+            >
+              <Icon name="check" className="newtab-topic-menu-icon" />
+            </button>
+          </form>
         </div>
       )}
     </div>
@@ -366,6 +440,8 @@ export const NewTabApp: React.FC = () => {
   const currentWindowIdRef = useRef<number | null>(null);
   const viewStateRef = useRef<ViewState>("initializing");
   const pinnedTopicRef = useRef<string | null>(null);
+  const pinnedTopicIsCustomRef = useRef<boolean>(false);
+  const topicMenuOpenRef = useRef<boolean>(false);
   const activeTopicRef = useRef<string>("");
   const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
   const quizConfigSigRef = useRef<string>("");
@@ -425,13 +501,15 @@ export const NewTabApp: React.FC = () => {
 
   const resolveTopicForGeneration = useCallback(
     (topics: string[], explicitTopic?: string): string => {
-      if (explicitTopic && topics.includes(explicitTopic)) {
-        return explicitTopic;
+      const trimmedExplicit = explicitTopic?.trim();
+      if (trimmedExplicit) {
+        return trimmedExplicit;
       }
-      if (pinnedTopicRef.current && topics.includes(pinnedTopicRef.current)) {
-        return pinnedTopicRef.current;
+      const trimmedPinned = pinnedTopicRef.current?.trim();
+      if (trimmedPinned) {
+        return trimmedPinned;
       }
-      return pickRandomTopic(topics);
+      return topics.length > 0 ? pickRandomTopic(topics) : "";
     },
     []
   );
@@ -451,14 +529,14 @@ export const NewTabApp: React.FC = () => {
       }
 
       const topics = parseQuizTopics(quiz.topics);
-      if (!quiz.geminiApiKey.trim() || topics.length === 0) {
+      const chosenTopic = resolveTopicForGeneration(topics, explicitTopic);
+      if (!quiz.geminiApiKey.trim() || !chosenTopic) {
         setQuestion(null);
         setErrorMessage("");
         setViewState("unconfigured");
         return;
       }
 
-      const chosenTopic = resolveTopicForGeneration(topics, explicitTopic);
       const controller = new AbortController();
       abortRef.current = controller;
 
@@ -509,14 +587,14 @@ export const NewTabApp: React.FC = () => {
       }
 
       const topics = parseQuizTopics(quiz.topics);
-      if (!quiz.geminiApiKey.trim() || topics.length === 0) {
+      const initialTopic = resolveTopicForGeneration(topics);
+      if (!quiz.geminiApiKey.trim() || !initialTopic) {
         setQuestion(null);
         setErrorMessage("");
         setViewState("unconfigured");
         return;
       }
 
-      const initialTopic = resolveTopicForGeneration(topics);
       setActiveTopic(initialTopic);
       setQuestion(null);
       setWrongIndices([]);
@@ -551,10 +629,14 @@ export const NewTabApp: React.FC = () => {
       setSettings(loaded);
       applyThemeMode(loaded.theme || "system");
 
-      // Clear pinned topic if it was removed from Settings
+      // Clear pinned topic if it was a configured topic removed from Settings
       const updatedTopics = parseQuizTopics(loaded.newTabQuiz.topics);
-      if (pinnedTopicRef.current && !updatedTopics.includes(pinnedTopicRef.current)) {
-        setPinnedTopic(null);
+      if (pinnedTopicRef.current) {
+        if (updatedTopics.includes(pinnedTopicRef.current)) {
+          pinnedTopicIsCustomRef.current = false;
+        } else if (!pinnedTopicIsCustomRef.current) {
+          setPinnedTopic(null);
+        }
       }
 
       const nextSig = JSON.stringify(loaded.newTabQuiz);
@@ -633,8 +715,9 @@ export const NewTabApp: React.FC = () => {
       setStandbyPaused(false);
 
       timerId = window.setInterval(async () => {
+        if (topicMenuOpenRef.current) return;
         const stillForeground = await checkTabIsForeground();
-        if (cancelled) return;
+        if (cancelled || topicMenuOpenRef.current) return;
 
         if (!stillForeground) {
           stopAndReset();
@@ -724,10 +807,25 @@ export const NewTabApp: React.FC = () => {
     }
   }, [chatMessages, chatLoading]);
 
+  const handleTopicMenuOpenChange = useCallback((isOpen: boolean) => {
+    topicMenuOpenRef.current = isOpen;
+  }, []);
+
   const handlePinTopic = useCallback((topic: string | null) => {
-    setPinnedTopic(topic);
-    if (topic && viewStateRef.current === "standby") {
-      setActiveTopic(topic);
+    const trimmed = topic?.trim() || null;
+    const configuredTopics = parseQuizTopics(settingsRef.current.newTabQuiz.topics);
+    pinnedTopicIsCustomRef.current = Boolean(trimmed && !configuredTopics.includes(trimmed));
+    setPinnedTopic(trimmed);
+
+    if (viewStateRef.current === "standby") {
+      if (trimmed) {
+        setActiveTopic(trimmed);
+      } else if (
+        configuredTopics.length > 0 &&
+        !configuredTopics.includes(activeTopicRef.current)
+      ) {
+        setActiveTopic(pickRandomTopic(configuredTopics));
+      }
     }
   }, []);
 
@@ -973,6 +1071,7 @@ export const NewTabApp: React.FC = () => {
                     pinnedTopic={pinnedTopic}
                     topics={allTopics}
                     onPinTopic={handlePinTopic}
+                    onOpenChange={handleTopicMenuOpenChange}
                   />
                 </div>
 
@@ -1026,6 +1125,7 @@ export const NewTabApp: React.FC = () => {
                     pinnedTopic={pinnedTopic}
                     topics={allTopics}
                     onPinTopic={handlePinTopic}
+                    onOpenChange={handleTopicMenuOpenChange}
                   />
                 </div>
 
@@ -1062,6 +1162,7 @@ export const NewTabApp: React.FC = () => {
                     pinnedTopic={pinnedTopic}
                     topics={allTopics}
                     onPinTopic={handlePinTopic}
+                    onOpenChange={handleTopicMenuOpenChange}
                   />
                 </div>
                 <h1 className="newtab-setup-title">Couldn&apos;t generate a question</h1>

@@ -42,7 +42,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "dist/blocked.html"
+        "dist/blocked.html",
+        "dist/assets/material-symbols-outlined.woff2"
       ],
       "matches": [
         "<all_urls>"
